@@ -12,7 +12,7 @@ The links work once a stable release is published. Then `tar -xzf skulker-*.tar.
 
 ## Motivation
 
-In [*A Taxonomy of Omnicidal Futures Involving Artificial Intelligence*](https://arxiv.org) (Critch & Tsimerman, 2025), the authors outline how catastrophic failure modes can emerge when autonomous systems operate inside "contained settings" whose boundaries are assumed rather than verified (Section 3d). Specifically, when containment constraints silently fail, an agent can exfiltrate sensitive code or credentials, bridge across local interfaces, or break out of its intended execution environment.
+In [*A Taxonomy of Omnicidal Futures Involving Artificial Intelligence*](https://arxiv.org/pdf/2507.09369) (Critch & Tsimerman, 2025), the authors outline how catastrophic failure modes can emerge when autonomous systems operate inside "contained settings" whose boundaries are assumed rather than verified (Section 3d). Specifically, when containment constraints silently fail, an agent can exfiltrate sensitive code or credentials, bridge across local interfaces, or break out of its intended execution environment.
 
 While that paper addresses macro-scale risks, `skulker` focuses on a narrow, practical engineering problem at the workstation and CI level: **verifying that local containment primitives actually enforce the isolation we think we configured.**
 
