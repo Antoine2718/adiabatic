@@ -1,0 +1,14 @@
+[package]
+name = "skulker"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Canary probes that check what your coding agent's sandbox actually blocks."
+license = "MIT"
+repository = "https://github.com/Antoine2718/skulker"
+readme = "README.md"
+keywords = ["sandbox", "security", "ai-agents"]
+publish = false # remove once the final name is chosen
+
+[dependencies]
+libc = "0.2"

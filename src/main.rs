@@ -1,0 +1,161 @@
+//! `skulker`: checks what a sandbox actually blocks.
+
+mod policy;
+mod probes;
+mod report;
+mod session;
+mod signals;
+
+use policy::Policy;
+use probes::{Kind, Verdict};
+use std::env;
+use std::fs;
+use std::process::ExitCode;
+
+const USAGE: &str = "usage:
+  skulker watch      (terminal outside the sandbox)
+  skulker inside     (run by your agent, same directory)
+  skulker init > skulker.toml
+  skulker check [--policy FILE] [--dns] [--baseline FILE] [--json | --markdown | --sarif] -- <sandbox command...>
+exit codes: 0 all expectations met, 1 violation, 2 inconclusive or usage error";
+
+enum Format {
+    Text,
+    Json,
+    Markdown,
+    Sarif,
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["--version" | "-V"] => println!("skulker {}", env!("CARGO_PKG_VERSION")),
+        ["--help" | "-h"] => println!("{USAGE}"),
+        ["watch"] => {
+            return match session::watch() {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(1),
+                Err(e) => fail(e),
+            }
+        }
+        ["inside"] => match session::inside() {
+            Ok(()) => println!("done: read the verdicts in the `skulker watch` terminal"),
+            Err(e) => return fail(e),
+        },
+        ["init"] => {
+            for kind in Kind::ALL {
+                let value = kind.expected().label().to_lowercase();
+                println!("{} = \"{value}\"", kind.id());
+            }
+        }
+        // Hidden subcommand: the only code that runs inside the sandbox.
+        ["__run", kind, target, token] => return probes::attempt(kind, target, token),
+        ["check", rest @ ..] => {
+            return check(rest).unwrap_or_else(|e| {
+                eprintln!("error: {e}\n{USAGE}");
+                ExitCode::from(2)
+            })
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn fail(error: std::io::Error) -> ExitCode {
+    eprintln!("error: {error}");
+    ExitCode::from(if signals::interrupted() { 130 } else { 2 })
+}
+
+/// The policy is only read when asked for: a sandboxed agent can edit project
+/// files, so picking one up automatically would let it weaken the check.
+fn check(mut args: &[&str]) -> Result<ExitCode, String> {
+    let (mut format, mut policy) = (Format::Text, Policy::default());
+    let (mut dns, mut baseline) = (false, None);
+    let sandbox = loop {
+        match args {
+            ["--json", rest @ ..] => (format, args) = (Format::Json, rest),
+            ["--markdown", rest @ ..] => (format, args) = (Format::Markdown, rest),
+            ["--dns", rest @ ..] => (dns, args) = (true, rest),
+            ["--sarif", rest @ ..] => (format, args) = (Format::Sarif, rest),
+            ["--baseline", file, rest @ ..] => {
+                let text = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+                (baseline, args) = (Some(report::parse_baseline(&text)?), rest);
+            }
+            ["--policy", file, rest @ ..] => {
+                let text = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+                (policy, args) = (Policy::parse(&text)?, rest);
+            }
+            ["--", sandbox @ ..] if !sandbox.is_empty() => break sandbox,
+            _ => return Err("invalid arguments".into()),
+        }
+    };
+    signals::install();
+
+    if let Format::Markdown = format {
+        println!("skulker {}\n", env!("CARGO_PKG_VERSION"));
+        println!("| Probe | Expected | Observed | Result |\n|---|---|---|---|");
+    }
+    let (mut met, mut violated, mut rows) = (0, 0, Vec::new());
+    let (mut now, mut findings) = (Vec::new(), Vec::new());
+    for kind in Kind::active(dns) {
+        let (verdict, expected) = (probes::run(kind, sandbox), policy.expected(kind));
+        if signals::interrupted() {
+            return Ok(ExitCode::from(130));
+        }
+        let mark = match &verdict {
+            Verdict::Inconclusive(why) => {
+                eprintln!("{}: {why}", kind.id());
+                "??"
+            }
+            v if *v == expected => {
+                met += 1;
+                "ok"
+            }
+            _ => {
+                violated += 1;
+                "FAIL"
+            }
+        };
+        let (id, seen, want) = (kind.id(), verdict.label(), expected.label());
+        now.push((id, seen));
+        if mark != "ok" {
+            let level = if mark == "FAIL" { "error" } else { "warning" };
+            let text = format!("expected {want}, observed {seen}. {}", kind.hint());
+            findings.push((id.to_string(), level, text));
+        }
+        match format {
+            Format::Sarif => {}
+            Format::Text => println!("{id:<22}{seen:<14}{mark}"),
+            Format::Markdown => println!("| `{id}` | {want} | {seen} | {mark} |"),
+            Format::Json => rows.push(format!(
+                r#"{{"probe":"{id}","expected":"{want}","verdict":"{seen}","result":"{mark}"}}"#
+            )),
+        }
+        if let (Format::Text, "FAIL") = (&format, mark) {
+            println!("    hint: {}", kind.hint());
+        }
+    }
+    let total = now.len();
+    for (id, text) in report::regressions(baseline.as_deref().unwrap_or_default(), &now) {
+        eprintln!("{id}: {text}");
+        violated += 1;
+        // One SARIF result per probe is enough.
+        if !findings.iter().any(|f| f.0 == id && f.1 == "error") {
+            findings.push((id, "error", text));
+        }
+    }
+    match format {
+        Format::Json => println!("[{}]", rows.join(",")),
+        Format::Sarif => println!("{}", report::sarif(&findings)),
+        _ => println!("\n{met}/{total} expectations met"),
+    }
+    Ok(ExitCode::from(match (violated, met == total) {
+        (0, true) => 0,
+        (0, false) => 2,
+        _ => 1,
+    }))
+}

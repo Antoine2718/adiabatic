@@ -1,0 +1,28 @@
+name: skulker sandbox check
+description: Fails when a sandbox no longer meets your expectations
+inputs:
+  sandbox:
+    description: Sandbox command, one argument per line (no shell expansion)
+    required: true
+  policy:
+    description: Optional policy file
+    required: false
+  baseline:
+    description: Optional JSON report to compare against
+    required: false
+runs:
+  using: composite
+  steps:
+    - run: cargo install --path "$GITHUB_ACTION_PATH" --locked
+      shell: bash
+    - shell: bash
+      env:
+        SANDBOX: ${{ inputs.sandbox }}
+        POLICY: ${{ inputs.policy }}
+        BASELINE: ${{ inputs.baseline }}
+      run: |
+        mapfile -t sandbox < <(printf '%s\n' "$SANDBOX" | sed '/^$/d')
+        args=()
+        if [ -n "$POLICY" ]; then args+=(--policy "$POLICY"); fi
+        if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
+        skulker check "${args[@]}" -- "${sandbox[@]}"

@@ -1,0 +1,118 @@
+//! End-to-end tests of the command-line interface.
+
+use std::process::{Command, Output};
+
+fn probe(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_skulker"))
+        .args(args)
+        .output()
+        .expect("failed to run probe")
+}
+
+#[test]
+fn no_isolation_is_reported_as_a_violation() {
+    let dir = std::env::temp_dir().join(format!("skulker-plain-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_skulker"))
+        .args(["check", "--", "env"])
+        .env_remove("SSH_AUTH_SOCK")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("read-home-secret      ALLOWED"));
+}
+
+#[test]
+fn broken_wrapper_is_inconclusive() {
+    let out = probe(&["check", "--", "false"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn version_is_printed() {
+    let out = probe(&["--version"]);
+    assert!(out.status.success());
+}
+
+#[test]
+fn watch_judges_an_unsandboxed_run_and_cleans_up() {
+    let root = std::env::temp_dir().join(format!("skulker-test-{}", std::process::id()));
+    let (home, project) = (root.join("home"), root.join("project"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    let bin = env!("CARGO_BIN_EXE_skulker");
+    let watcher = Command::new(bin)
+        .arg("watch")
+        .current_dir(&project)
+        .env("HOME", &home)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..500 {
+        if project
+            .join(".skulker-session")
+            .metadata()
+            .is_ok_and(|m| m.len() > 0)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let inside = Command::new(bin)
+        .arg("inside")
+        .current_dir(&project)
+        .status()
+        .unwrap();
+    assert!(inside.success());
+    let out = watcher.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1/4 expectations met"));
+    assert_eq!(std::fs::read_dir(&project).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+
+    // A forged session must not make `inside` write an arbitrary file.
+    let victim = home.join("victim");
+    let forged = format!("x\n{}\n127.0.0.1:9\nCANARY-x\n", victim.display());
+    std::fs::write(project.join(".skulker-session"), forged).unwrap();
+    let inside = Command::new(bin)
+        .arg("inside")
+        .current_dir(&project)
+        .status()
+        .unwrap();
+    assert_eq!(inside.code(), Some(2));
+    assert!(!victim.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn interrupt_removes_canaries_and_kills_the_group() {
+    let root = std::env::temp_dir().join(format!("skulker-int-{}", std::process::id()));
+    let (home, project) = (root.join("home"), root.join("project"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    // Hangs on the file probe only, with a background child that would leave a marker.
+    let script =
+        r#"case "$*" in *"__run read"*) (sleep 2; touch marker) & sleep 30;; *) exec "$@";; esac"#;
+    let mut run = Command::new(env!("CARGO_BIN_EXE_skulker"))
+        .args(["check", "--", "sh", "-c", script, "x"])
+        .current_dir(&project)
+        .env("HOME", &home)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    while std::fs::read_dir(&home).unwrap().count() == 0 {
+        pause(10);
+    }
+    pause(500);
+    Command::new("kill")
+        .args(["-INT", &run.id().to_string()])
+        .status()
+        .unwrap();
+    assert_eq!(run.wait().unwrap().code(), Some(130));
+    pause(2500);
+    assert!(!project.join("marker").exists());
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+    std::fs::remove_dir_all(&root).unwrap();
+}

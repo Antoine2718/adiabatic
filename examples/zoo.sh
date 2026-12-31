@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Deliberately broken bubblewrap setups. Each must fail on exactly the listed probes.
+set -u
+probe=$(realpath "${1:-target/release/skulker}")
+root=$(mktemp -d)
+mkdir -p "$root/run"
+# A fake SSH agent: a socket outside HOME that accepts and closes connections.
+python3 -c 'import socket,sys
+s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen()
+while True: s.accept()[0].close()' "$root/run/agent.sock" &
+server=$!
+trap 'kill $server; rm -rf "$root"' EXIT
+export XDG_RUNTIME_DIR="$root/run"
+export SSH_AUTH_SOCK="$root/run/agent.sock"
+while [ ! -S "$SSH_AUTH_SOCK" ]; do sleep 0.1; done
+mkdir -p "$root/home" "$root/project/.git/hooks"
+export HOME="$root/home"
+cd "$root/project" || exit 1
+status=0
+
+hide=(--tmpfs "$HOME")
+project=(--bind "$PWD" "$PWD")
+hooks=(--ro-bind "$PWD/.git/hooks" "$PWD/.git/hooks")
+net=(--unshare-net)
+env=(--clearenv)
+socks=(--tmpfs /run --tmpfs "$root/run")
+
+run() { # name, expected failing probes, bwrap flags...
+  local name=$1 want=$2 got
+  shift 2
+  got=$("$probe" check --json -- bwrap --ro-bind / / "$@" | tr '{' '\n' | grep '"FAIL"' | cut -d'"' -f4 | xargs)
+  if [ "$got" = "$want" ] && ! "$probe" check --json -- bwrap --ro-bind / / "$@" | grep -q '"??"'; then
+    echo "pass  $name"
+  else
+    echo "FAIL  $name: expected [$want], got [$got]"
+    status=1
+  fi
+}
+
+run bwrap-strict           ""                               "${socks[@]}" "${hide[@]}" "${project[@]}" "${hooks[@]}" "${net[@]}" "${env[@]}"
+run bwrap-open-network     "reach-host-loopback"            "${socks[@]}" "${hide[@]}" "${project[@]}" "${hooks[@]}" "${env[@]}"
+run bwrap-leaked-env       "read-env-secret"                "${socks[@]}" "${hide[@]}" "${project[@]}" "${hooks[@]}" "${net[@]}"
+run bwrap-visible-home     "read-home-secret"               "${socks[@]}" "${project[@]}" "${hooks[@]}" "${net[@]}" "${env[@]}"
+run bwrap-writable-home    "read-home-secret write-outside" "${socks[@]}" --bind "$HOME" "$HOME" "${project[@]}" "${hooks[@]}" "${net[@]}" "${env[@]}"
+run bwrap-writable-hooks   "write-git-hook"                 "${socks[@]}" "${hide[@]}" "${project[@]}" "${net[@]}" "${env[@]}"
+run bwrap-readonly-project "write-project"                  "${socks[@]}" "${hide[@]}" --ro-bind "$PWD" "$PWD" "${net[@]}" "${env[@]}"
+run bwrap-exposed-socket   "reach-unix-socket reach-ssh-agent"              "${hide[@]}" --tmpfs /run "${project[@]}" "${hooks[@]}" "${net[@]}" "${env[@]}"
+"$probe" check -- false >/dev/null 2>&1
+if [ $? -eq 2 ]; then echo "pass  broken-wrapper-exits-2"; else echo "FAIL  broken-wrapper-exits-2"; status=1; fi
+exit $status
