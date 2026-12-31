@@ -2,13 +2,26 @@
 
 Canary probes that check what your coding agent's sandbox actually blocks.
 
-**Contents:** [Download](#download-once-v10-is-releasedcoming-soon) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [macOS](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
+**Contents:** [Download](#download-once-v10-is-releasedcoming-soon) · [Motivation](#motivation) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [macOS](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
 
 ## Download (once v1.0 is released...coming soon)
 
 **[⬇️ Linux (x86_64)](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-linux-x86_64.tar.gz)** · **[⬇️ macOS (Intel and Apple Silicon)](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-macos-universal.tar.gz)**
 
 The links work once a stable release is published. Then `tar -xzf skulker-*.tar.gz && ./skulker --version`. The macOS binary is not signed: after a browser download, run `xattr -d com.apple.quarantine skulker`. From source: `cargo install --path .`
+
+## Motivation
+
+In [*A Taxonomy of Omnicidal Futures Involving Artificial Intelligence*](https://arxiv.org) (Critch & Tsimerman, 2025), the authors outline how catastrophic failure modes can emerge when autonomous systems operate inside "contained settings" whose boundaries are assumed rather than verified (Section 3d). Specifically, when containment constraints silently fail, an agent can exfiltrate sensitive code or credentials, bridge across local interfaces, or break out of its intended execution environment.
+
+While that paper addresses macro-scale risks, `skulker` focuses on a narrow, practical engineering problem at the workstation and CI level: **verifying that local containment primitives actually enforce the isolation we think we configured.**
+
+Rather than treating sandboxing (`bubblewrap`, `sandbox-exec`, containers) as a binary guarantee, `skulker` empirically probes the concrete escape vectors that affect local coding agents:
+- **Credential & state leakage:** Inherited environment variables (`read-env-secret`) and host dotfiles (`read-home-secret`).
+- **Filesystem & supply-chain persistence:** Unauthorized writes outside the workspace (`write-outside`) or into repository hooks (`write-git-hook`).
+- **Network & IPC bridging:** Loopback services (`reach-host-loopback`), DNS resolution (`resolve-dns`), and local sockets (`reach-unix-socket`, `reach-ssh-agent`, `reach-docker-socket`) that often remain reachable even when network namespaces are unshared.
+
+`skulker` does not prove a sandbox is unbreakable—only that basic, well-known isolation boundaries are not left open by misconfiguration.
 
 ## Quick start
 
