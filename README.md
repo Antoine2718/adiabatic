@@ -14,7 +14,7 @@ Requires a Rust toolchain (`cargo`) and a sandboxing backend on the host:
 Build and install from source:
 
 ```bash
-git clone https://github.com
+git clone https://github.com/Antoine2718/skulker
 cd skulker
 cargo install --path .
 ```
