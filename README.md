@@ -2,7 +2,7 @@
 
 Canary probes that check what your coding agent's sandbox actually blocks.
 
-**Contents:** [Installation](#installation) · [Motivation](#motivation) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [macOS](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
+**Contents:** [Installation](#installation) · [Motivation](#motivation) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [On a Mac](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
 
 ![](docs/demo_check.jpeg)
 
