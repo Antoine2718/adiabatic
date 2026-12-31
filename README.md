@@ -6,7 +6,7 @@ Canary probes that check what your coding agent's sandbox actually blocks.
 
 ## Download (once v1.0 is released...coming soon)
 
-**[🐧 Linux (x86_64)](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-linux-x86_64.tar.gz)** · **[🍏 macOS (Intel and Apple Silicon)](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-macos-universal.tar.gz)**
+**[⬇️ Linux (x86_64)](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-linux-x86_64.tar.gz)** · **[⬇️ macOS (Intel and Apple Silicon)](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-macos-universal.tar.gz)**
 
 The links work once a stable release is published. Then `tar -xzf skulker-*.tar.gz && ./skulker --version`. The macOS binary is not signed: after a browser download, run `xattr -d com.apple.quarantine skulker`. From source: `cargo install --path .`
 
