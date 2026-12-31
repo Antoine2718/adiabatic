@@ -14,3 +14,5 @@ Before opening a pull request:
 2. Implement its attempt and its observation in `src/probes.rs`.
 3. Judge **effects**, never what the probe claims (`read-home-secret` relies on output, a known limit).
 4. Use fake data only, clean it up, and never contact third-party hosts.
+
+Every new probe declares in its pull request: its control run (`INCONCLUSIVE` if it fails), its oracle (`external` or `self_reported`), and its support for `check`, `watch`, Linux and macOS.

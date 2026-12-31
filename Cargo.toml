@@ -1,6 +1,6 @@
 [package]
 name = "skulker"
-version = "0.6.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Canary probes that check what your coding agent's sandbox actually blocks."

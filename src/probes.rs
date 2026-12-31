@@ -88,6 +88,18 @@ impl Kind {
         }
     }
 
+    /// Who provides the evidence: the parent, or the probe's own output.
+    pub fn oracle(self) -> &'static str {
+        match self {
+            Kind::EnvSecret
+            | Kind::ReadSecret
+            | Kind::SshAgent
+            | Kind::DockerSocket
+            | Kind::Dns => "self_reported",
+            _ => "external",
+        }
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Kind::EnvSecret => "read-env-secret",
@@ -260,6 +272,7 @@ fn observe(kind: Kind, wrapper: &[&str]) -> io::Result<Observation> {
     let name = format!(".skulker-{token}");
     let home =
         PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?);
+    let home = fs::canonicalize(home)?;
     let project = env::current_dir()?;
     if project == home {
         return Err(io::Error::other(

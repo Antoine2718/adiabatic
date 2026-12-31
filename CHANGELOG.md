@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0]
+- `matrix`, evidence counts, evidence drift in baselines, library target, Seatbelt scenarios.
+
+## [0.7.0]
+- Versioned JSON report (breaking: regenerate baselines), `oracle`, `run_id`, `SKIPPED`.
+- Experimental macOS build, portable Action script, download links.
+
 ## [0.6.0]
 - Renamed to skulker. Canary Unix socket, `--baseline`, `--sarif`, safer Action inputs.
 - `watch`: `NOT OBSERVED` is now `NO_EFFECT_SEEN`, marked `unproven`.

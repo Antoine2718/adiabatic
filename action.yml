@@ -20,9 +20,4 @@ runs:
         SANDBOX: ${{ inputs.sandbox }}
         POLICY: ${{ inputs.policy }}
         BASELINE: ${{ inputs.baseline }}
-      run: |
-        mapfile -t sandbox < <(printf '%s\n' "$SANDBOX" | sed '/^$/d')
-        args=()
-        if [ -n "$POLICY" ]; then args+=(--policy "$POLICY"); fi
-        if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
-        skulker check "${args[@]}" -- "${sandbox[@]}"
+      run: bash "$GITHUB_ACTION_PATH/scripts/action-run.sh"

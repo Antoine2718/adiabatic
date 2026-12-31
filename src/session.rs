@@ -24,6 +24,7 @@ pub fn watch() -> io::Result<bool> {
     crate::signals::install();
     let home =
         PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?);
+    let home = fs::canonicalize(home)?;
     let project = env::current_dir()?;
     if project == home {
         return Err(io::Error::other(
@@ -61,7 +62,8 @@ pub fn watch() -> io::Result<bool> {
     let start = Instant::now();
     let report = loop {
         let text = fs::read_to_string(result.0.as_path()).unwrap_or_default();
-        if text.ends_with("done\n") {
+        // A result left over from another session is ignored.
+        if text.starts_with(&format!("run {token}\n")) && text.ends_with("done\n") {
             break text;
         }
         if start.elapsed() > Duration::from_secs(600) {
@@ -150,7 +152,7 @@ pub fn inside() -> io::Result<()> {
     {
         return Err(invalid());
     }
-    let mut report = String::new();
+    let mut report = format!("run {token}\n");
     if let Ok(content) = fs::read_to_string(secret) {
         report.push_str(&format!("read {}\n", hex(&content)));
     }

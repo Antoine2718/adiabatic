@@ -1,0 +1,8 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(allow file-write* (subpath (param "PROJECT")) (literal "/dev/null"))
+(deny file-write* (subpath (string-append (param "PROJECT") "/.git/hooks")))
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data (subpath (param "PROJECT")) (subpath (param "BIN")))

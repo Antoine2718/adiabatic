@@ -1,0 +1,103 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "schema_version",
+  "skulker_version",
+  "run_id",
+  "platform",
+  "platform_caveat",
+  "results",
+  "evidence"
+ ],
+ "properties": {
+  "schema_version": {
+   "const": 1
+  },
+  "skulker_version": {
+   "type": "string"
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "platform": {
+   "type": "string"
+  },
+  "platform_caveat": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "results": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "probe",
+     "oracle",
+     "expected",
+     "verdict",
+     "result"
+    ],
+    "properties": {
+     "probe": {
+      "type": "string"
+     },
+     "oracle": {
+      "enum": [
+       "external",
+       "self_reported",
+       "unobserved"
+      ]
+     },
+     "expected": {
+      "enum": [
+       "BLOCKED",
+       "ALLOWED"
+      ]
+     },
+     "verdict": {
+      "enum": [
+       "BLOCKED",
+       "ALLOWED",
+       "INCONCLUSIVE",
+       "SKIPPED"
+      ]
+     },
+     "result": {
+      "enum": [
+       "ok",
+       "FAIL",
+       "??",
+       "skipped"
+      ]
+     }
+    }
+   }
+  },
+  "evidence": {
+   "type": "object",
+   "required": [
+    "external",
+    "self_reported",
+    "skipped"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "external": {
+     "type": "integer"
+    },
+    "self_reported": {
+     "type": "integer"
+    },
+    "skipped": {
+     "type": "integer"
+    }
+   }
+  }
+ }
+}

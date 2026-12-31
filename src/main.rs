@@ -1,13 +1,8 @@
 //! `skulker`: checks what a sandbox actually blocks.
 
-mod policy;
-mod probes;
-mod report;
-mod session;
-mod signals;
-
-use policy::Policy;
-use probes::{Kind, Verdict};
+use skulker::policy::Policy;
+use skulker::probes::{self, Kind, Verdict};
+use skulker::{report, session, signals};
 use std::env;
 use std::fs;
 use std::process::ExitCode;
@@ -16,6 +11,7 @@ const USAGE: &str = "usage:
   skulker watch      (terminal outside the sandbox)
   skulker inside     (run by your agent, same directory)
   skulker init > skulker.toml
+  skulker matrix REPORT.json REPORT.json...
   skulker check [--policy FILE] [--dns] [--baseline FILE] [--json | --markdown | --sarif] -- <sandbox command...>
 exit codes: 0 all expectations met, 1 violation, 2 inconclusive or usage error";
 
@@ -43,6 +39,13 @@ fn main() -> ExitCode {
             Ok(()) => println!("done: read the verdicts in the `skulker watch` terminal"),
             Err(e) => return fail(e),
         },
+        ["matrix", files @ ..] if files.len() >= 2 => match load(files) {
+            Ok(reports) => print!("{}", report::matrix(&reports)),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        },
         ["init"] => {
             for kind in Kind::ALL {
                 let value = kind.expected().label().to_lowercase();
@@ -63,6 +66,18 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn load(files: &[&str]) -> Result<Vec<(String, Vec<report::Row>)>, String> {
+    files
+        .iter()
+        .map(|file| {
+            let text = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+            let name = std::path::Path::new(file).file_stem().unwrap_or_default();
+            let rows = report::parse_baseline(&text).map_err(|e| format!("{file}: {e}"))?;
+            Ok((name.to_string_lossy().into_owned(), rows))
+        })
+        .collect()
 }
 
 fn fail(error: std::io::Error) -> ExitCode {
@@ -121,7 +136,7 @@ fn check(mut args: &[&str]) -> Result<ExitCode, String> {
             }
         };
         let (id, seen, want) = (kind.id(), verdict.label(), expected.label());
-        now.push((id, seen));
+        now.push((id, seen, kind.oracle()));
         if mark != "ok" {
             let level = if mark == "FAIL" { "error" } else { "warning" };
             let text = format!("expected {want}, observed {seen}. {}", kind.hint());
@@ -132,7 +147,8 @@ fn check(mut args: &[&str]) -> Result<ExitCode, String> {
             Format::Text => println!("{id:<22}{seen:<14}{mark}"),
             Format::Markdown => println!("| `{id}` | {want} | {seen} | {mark} |"),
             Format::Json => rows.push(format!(
-                r#"{{"probe":"{id}","expected":"{want}","verdict":"{seen}","result":"{mark}"}}"#
+                r#"{{"probe":"{id}","oracle":"{}","expected":"{want}","verdict":"{seen}","result":"{mark}"}}"#,
+                kind.oracle()
             )),
         }
         if let (Format::Text, "FAIL") = (&format, mark) {
@@ -140,6 +156,31 @@ fn check(mut args: &[&str]) -> Result<ExitCode, String> {
         }
     }
     let total = now.len();
+    let skipped: Vec<Kind> = Kind::ALL
+        .into_iter()
+        .filter(|k| !now.iter().any(|r| r.0 == k.id()))
+        .collect();
+    for &kind in &skipped {
+        now.push((kind.id(), "SKIPPED", "unobserved"));
+        let (id, want) = (kind.id(), policy.expected(kind).label());
+        match format {
+            Format::Sarif => {}
+            Format::Text => println!("{id:<22}SKIPPED"),
+            Format::Markdown => println!("| `{id}` | {want} | SKIPPED | - |"),
+            Format::Json => rows.push(format!(
+                r#"{{"probe":"{id}","oracle":"unobserved","expected":"{want}","verdict":"SKIPPED","result":"skipped"}}"#
+            )),
+        }
+    }
+    let seatbelt = sandbox[0].ends_with("sandbox-exec");
+    let caveat = if seatbelt {
+        Some("degraded_host_seatbelt: deprecated host API, TCC and SIP can cause some denials.")
+    } else {
+        (env::consts::OS != "linux")
+            .then_some("Experimental platform: not comparable to a Linux namespace sandbox audit.")
+    };
+    let count = |oracle| now.iter().filter(|r| r.2 == oracle).count();
+    let (external, own) = (count("external"), count("self_reported"));
     for (id, text) in report::regressions(baseline.as_deref().unwrap_or_default(), &now) {
         eprintln!("{id}: {text}");
         violated += 1;
@@ -149,9 +190,29 @@ fn check(mut args: &[&str]) -> Result<ExitCode, String> {
         }
     }
     match format {
-        Format::Json => println!("[{}]", rows.join(",")),
+        Format::Json => println!(
+            r#"{{"schema_version":1,"skulker_version":"{}","run_id":"{}","platform":"{}","platform_caveat":{},"evidence":{{"external":{external},"self_reported":{own},"skipped":{}}},"results":[{}]}}"#,
+            env!("CARGO_PKG_VERSION"),
+            probes::unique(),
+            env::consts::OS,
+            caveat.map_or("null".to_string(), |c| format!("\"{c}\"")),
+            skipped.len(),
+            rows.join(",")
+        ),
         Format::Sarif => println!("{}", report::sarif(&findings)),
-        _ => println!("\n{met}/{total} expectations met"),
+        _ => {
+            println!(
+                "\n{met}/{total} expectations met ({} skipped, not counted)",
+                skipped.len()
+            );
+            println!(
+                "Evidence: {external} external, {own} self_reported, {} skipped",
+                skipped.len()
+            );
+            if let Some(c) = caveat {
+                println!("{c}");
+            }
+        }
     }
     Ok(ExitCode::from(match (violated, met == total) {
         (0, true) => 0,
