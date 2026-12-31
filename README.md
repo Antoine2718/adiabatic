@@ -2,13 +2,28 @@
 
 Canary probes that check what your coding agent's sandbox actually blocks.
 
-**Contents:** [Download](#download-once-v10-is-releasedcoming-soon) · [Motivation](#motivation) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [macOS](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
+**Contents:** [Installation](#installation) · [Motivation](#motivation) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [macOS](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
 
-## Download (once v1.0 is released...coming soon)
+## Installation
 
-**[⬇️ Linux (x86_64)](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-linux-x86_64.tar.gz)** · **[⬇️ macOS (Intel and Apple Silicon)](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-macos-universal.tar.gz)**
+Requires a Rust toolchain (`cargo`) and a sandboxing backend on the host:
 
-The links work once a stable release is published. Then `tar -xzf skulker-*.tar.gz && ./skulker --version`. The macOS binary is not signed: after a browser download, run `xattr -d com.apple.quarantine skulker`. From source: `cargo install --path .`
+* **Linux:** `bubblewrap` (`bwrap`)
+* **Mac:** `sandbox-exec` (built into macOS, experimental support—see [macOS](#macos-experimental))
+
+Build and install from source:
+
+```bash
+git clone https://github.com
+cd skulker
+cargo install --path .
+```
+
+Verify the installation:
+
+```bash
+skulker --version
+```
 
 ## Motivation
 
