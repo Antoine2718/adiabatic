@@ -1,4 +1,5 @@
 # skulker
+**Can we trust a sandbox when it says no?** 
 
 Canary probes that check what your coding agent's sandbox actually blocks.
 
