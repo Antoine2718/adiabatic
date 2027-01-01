@@ -1,7 +1,8 @@
 # skulker
 **Can we trust a sandbox when it says no?** 
 
-Example of use:
+An example of use
+
 ![Skulker running a Linux sandbox security audit with Bubblewrap, showing allowed, blocked and failed security checks](docs/example.JPG)
 
 A Rust CLI that audits filesystem, network and IPC isolation for AI coding agents, turning local containment assumptions into reproducible, CI-ready evidence, with SARIF and JSON reports.
