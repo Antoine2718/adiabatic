@@ -1,11 +1,12 @@
 # skulker
 **Can we trust a sandbox when it says no?** 
 
+Example of use:
+![Skulker running a Linux sandbox security audit with Bubblewrap, showing allowed, blocked and failed security checks](docs/example.JPG)
+
 A Rust CLI that audits filesystem, network and IPC isolation for AI coding agents, turning local containment assumptions into reproducible, CI-ready evidence, with SARIF and JSON reports.
 
 You pass `--unshare-net`. Can a process inside still talk to your SSH agent? It can, if the socket file is still visible. Nothing fails and nothing warns: the sandbox just does less than you thought. `skulker` turns such assumptions into experiments, and says what each result does and does not prove.
-
-![Example of use](docs/example.JPG)
 
 **Contents:** [Installation](#installation) · [Motivation](#motivation) · [The mathematics](#the-mathematics) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [On a Mac](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
 
