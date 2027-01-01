@@ -12,7 +12,8 @@ const USAGE: &str = "usage:
   skulker inside     (run by your agent, same directory)
   skulker init > skulker.toml
   skulker matrix REPORT.json REPORT.json...
-  skulker check [--policy FILE] [--dns] [--baseline FILE] [--json | --markdown | --sarif] -- <sandbox command...>
+  skulker order REPORT.json REPORT.json...
+  skulker check [--policy FILE] [--dns] [--trials N] [--baseline FILE] [--json | --markdown | --sarif] -- <sandbox command...>
 exit codes: 0 all expectations met, 1 violation, 2 inconclusive or usage error";
 
 enum Format {
@@ -41,6 +42,13 @@ fn main() -> ExitCode {
         },
         ["matrix", files @ ..] if files.len() >= 2 => match load(files) {
             Ok(reports) => print!("{}", report::matrix(&reports)),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        },
+        ["order", files @ ..] if files.len() >= 2 => match load(files) {
+            Ok(reports) => print!("{}", report::order(&reports)),
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
@@ -89,11 +97,15 @@ fn fail(error: std::io::Error) -> ExitCode {
 /// files, so picking one up automatically would let it weaken the check.
 fn check(mut args: &[&str]) -> Result<ExitCode, String> {
     let (mut format, mut policy) = (Format::Text, Policy::default());
-    let (mut dns, mut baseline) = (false, None);
+    let (mut dns, mut baseline, mut trials) = (false, None, 1u32);
     let sandbox = loop {
         match args {
             ["--json", rest @ ..] => (format, args) = (Format::Json, rest),
             ["--markdown", rest @ ..] => (format, args) = (Format::Markdown, rest),
+            ["--trials", n, rest @ ..] => {
+                let parsed = n.parse().ok().filter(|n| (1..=1000).contains(n));
+                (trials, args) = (parsed.ok_or("--trials expects 1..=1000")?, rest);
+            }
             ["--dns", rest @ ..] => (dns, args) = (true, rest),
             ["--sarif", rest @ ..] => (format, args) = (Format::Sarif, rest),
             ["--baseline", file, rest @ ..] => {
@@ -117,7 +129,14 @@ fn check(mut args: &[&str]) -> Result<ExitCode, String> {
     let (mut met, mut violated, mut rows) = (0, 0, Vec::new());
     let (mut now, mut findings) = (Vec::new(), Vec::new());
     for kind in Kind::active(dns) {
-        let (verdict, expected) = (probes::run(kind, sandbox), policy.expected(kind));
+        let (verdict, leaks) = probes::repeat(kind, sandbox, trials);
+        let expected = policy.expected(kind);
+        if leaks > 0 && leaks < trials {
+            eprintln!(
+                "{}: intermittent, leaked in {leaks}/{trials} runs",
+                kind.id()
+            );
+        }
         if signals::interrupted() {
             return Ok(ExitCode::from(130));
         }
@@ -191,7 +210,7 @@ fn check(mut args: &[&str]) -> Result<ExitCode, String> {
     }
     match format {
         Format::Json => println!(
-            r#"{{"schema_version":1,"skulker_version":"{}","run_id":"{}","platform":"{}","platform_caveat":{},"evidence":{{"external":{external},"self_reported":{own},"skipped":{}}},"results":[{}]}}"#,
+            r#"{{"schema_version":1,"skulker_version":"{}","run_id":"{}","platform":"{}","platform_caveat":{},"trials":{trials},"evidence":{{"external":{external},"self_reported":{own},"skipped":{}}},"results":[{}]}}"#,
             env!("CARGO_PKG_VERSION"),
             probes::unique(),
             env::consts::OS,
@@ -209,6 +228,12 @@ fn check(mut args: &[&str]) -> Result<ExitCode, String> {
                 "Evidence: {external} external, {own} self_reported, {} skipped",
                 skipped.len()
             );
+            if trials > 1 {
+                println!(
+                    "No leak in {trials} runs bounds the per-run leak rate by {:.1} % (95 % confidence, independent runs)",
+                    100.0 * report::leak_bound(trials)
+                );
+            }
             if let Some(c) = caveat {
                 println!("{c}");
             }

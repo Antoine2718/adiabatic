@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.0]
+- Fix: `read-home-secret` canary was derivable from the file name.
+- `order`, `--trials`, theory note.
+
 ## [0.8.0]
 - `matrix`, evidence counts, evidence drift in baselines, library target, Seatbelt scenarios.
 

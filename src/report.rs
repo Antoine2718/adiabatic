@@ -98,6 +98,70 @@ pub fn sarif(findings: &[(String, &str, String)]) -> String {
     )
 }
 
+/// One-sided 95 % upper bound on the per-run leak probability after `trials`
+/// independent runs without a leak: solve (1 - p)^n = 0.05.
+pub fn leak_bound(trials: u32) -> f64 {
+    1.0 - 0.05_f64.powf(1.0 / f64::from(trials))
+}
+
+/// Inclusion between observed allowed sets. Smaller is stricter.
+#[derive(Debug, PartialEq)]
+pub enum Relation {
+    Equivalent,
+    Stricter,
+    Looser,
+    Incomparable,
+    Undetermined,
+}
+
+fn verdict_of<'a>(rows: &'a [Row], probe: &str) -> &'a str {
+    rows.iter()
+        .find(|r| r.probe == probe)
+        .map_or("SKIPPED", |r| &r.verdict)
+}
+
+/// Relation of `a` to `b`, with the witnesses allowed only by `a`, then only by `b`.
+/// `write-project` measures usability, not confinement, so it is left out.
+pub fn compare<'a>(a: &'a [Row], b: &'a [Row]) -> (Relation, Vec<&'a str>, Vec<&'a str>) {
+    let mut probes: Vec<&str> = a.iter().chain(b).map(|r| r.probe.as_str()).collect();
+    probes.sort_unstable();
+    probes.dedup();
+    let (mut only_a, mut only_b, mut unknown) = (Vec::new(), Vec::new(), false);
+    for probe in probes.into_iter().filter(|p| *p != "write-project") {
+        match (verdict_of(a, probe), verdict_of(b, probe)) {
+            ("ALLOWED", "BLOCKED") => only_a.push(probe),
+            ("BLOCKED", "ALLOWED") => only_b.push(probe),
+            ("ALLOWED", "ALLOWED") | ("BLOCKED", "BLOCKED") | ("SKIPPED", "SKIPPED") => {}
+            _ => unknown = true,
+        }
+    }
+    let relation = match (only_a.is_empty(), only_b.is_empty()) {
+        (false, false) => Relation::Incomparable,
+        _ if unknown => Relation::Undetermined,
+        (false, true) => Relation::Looser,
+        (true, false) => Relation::Stricter,
+        (true, true) => Relation::Equivalent,
+    };
+    (relation, only_a, only_b)
+}
+
+/// Pairwise relations between reports. Deliberately not a score.
+pub fn order(reports: &[(String, Vec<Row>)]) -> String {
+    let mut out = String::new();
+    for (i, (x, a)) in reports.iter().enumerate() {
+        for (y, b) in &reports[i + 1..] {
+            let (relation, only_a, only_b) = compare(a, b);
+            out += &format!("{x} vs {y}: {x} is {relation:?}\n");
+            for (name, witnesses) in [(x, only_a), (y, only_b)] {
+                if !witnesses.is_empty() {
+                    out += &format!("    only {name} allows: {}\n", witnesses.join(", "));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +185,31 @@ mod tests {
         let report = || parse_baseline(BASE).unwrap();
         let table = matrix(&[("x".into(), report()), ("y".into(), report())]);
         assert!(table.contains("| `a` | BLOCKED | BLOCKED |"));
+    }
+
+    fn rows(list: &[(&str, &str)]) -> Vec<Row> {
+        list.iter()
+            .map(|(p, v)| Row {
+                probe: p.to_string(),
+                verdict: v.to_string(),
+                oracle: "external".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn configurations_are_partially_ordered() {
+        let a = rows(&[("x", "ALLOWED"), ("y", "BLOCKED")]);
+        let b = rows(&[("x", "BLOCKED"), ("y", "ALLOWED")]);
+        let strict = rows(&[("x", "BLOCKED"), ("y", "BLOCKED")]);
+        let unsure = rows(&[("x", "INCONCLUSIVE"), ("y", "BLOCKED")]);
+        assert_eq!(compare(&a, &b).0, Relation::Incomparable);
+        assert_eq!(compare(&strict, &a).0, Relation::Stricter);
+        assert_eq!(compare(&unsure, &strict).0, Relation::Undetermined);
+    }
+
+    #[test]
+    fn fifty_nine_clean_runs_bound_the_leak_rate_below_five_percent() {
+        assert!(leak_bound(59) < 0.05 && leak_bound(58) > 0.05);
     }
 }

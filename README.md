@@ -1,18 +1,21 @@
 # skulker
 **Can we trust a sandbox when it says no?** 
 
-![](docs/demo_check.jpeg)
+![Illustration of a skulker report](docs/demo_check.jpeg)
 
-Canary probes that check what your coding agent's sandbox actually blocks.
+*Illustration, not a screenshot.*
 
-**Contents:** [Installation](#installation) · [Motivation](#motivation) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [On a Mac](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
+A Rust CLI that audits filesystem, network and IPC isolation for AI coding agents, turning local containment assumptions into reproducible, CI-ready evidence, with SARIF and JSON reports.
+
+You pass `--unshare-net`. Can a process inside still talk to your SSH agent? It can, if the socket file is still visible. Nothing fails and nothing warns: the sandbox just does less than you thought. `skulker` turns such assumptions into experiments, and says what each result does and does not prove.
+
+**Contents:** [Installation](#installation) · [Motivation](#motivation) · [The mathematics](#the-mathematics) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [On a Mac](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
 
 ## Installation
 
-Requires a Rust toolchain (`cargo`) and a sandboxing backend on the host:
+Building from source requires a Rust toolchain (`cargo`). `skulker` tests the sandbox you give it, for example `bwrap` on Linux, or `sandbox-exec` on a Mac (experimental, see [macOS](#macos-experimental)).
 
-* **Linux:** `bubblewrap` (`bwrap`)
-* **Mac:** `sandbox-exec` (built into macOS, experimental support—see [macOS](#macos-experimental))
+Prebuilt binaries, available from the first release: [Linux x86_64](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-linux-x86_64.tar.gz) · [macOS universal](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-macos-universal.tar.gz)
 
 Build and install from source:
 
@@ -30,9 +33,7 @@ skulker --version
 
 ## Motivation
 
-In [*A Taxonomy of Omnicidal Futures Involving Artificial Intelligence*](https://arxiv.org/pdf/2507.09369) (Critch & Tsimerman, 2025), the authors outline how catastrophic failure modes can emerge when autonomous systems operate inside "contained settings" whose boundaries are assumed rather than verified (Section 3d). Specifically, when containment constraints silently fail, an agent can exfiltrate sensitive code or credentials, bridge across local interfaces, or break out of its intended execution environment.
-
-While that paper addresses macro-scale risks, `skulker` focuses on a narrow, practical engineering problem at the workstation and CI level: **verifying that local containment primitives actually enforce the isolation we think we configured.**
+A sandbox that is assumed to work and one that has been checked look the same until something leaks. `skulker` addresses a narrow, practical problem on workstations and in CI: **verifying that local containment actually enforces the isolation we think we configured.**
 
 Rather than treating sandboxing (`bubblewrap`, `sandbox-exec`, containers) as a binary guarantee, `skulker` empirically probes the concrete escape vectors that affect local coding agents:
 - **Credential & state leakage:** Inherited environment variables (`read-env-secret`) and host dotfiles (`read-home-secret`).
@@ -40,6 +41,19 @@ Rather than treating sandboxing (`bubblewrap`, `sandbox-exec`, containers) as a 
 - **Network & IPC bridging:** Loopback services (`reach-host-loopback`), DNS resolution (`resolve-dns`), and local sockets (`reach-unix-socket`, `reach-ssh-agent`, `reach-docker-socket`) that often remain reachable even when network namespaces are unshared.
 
 `skulker` does not prove a sandbox is unbreakable—only that basic, well-known isolation boundaries are not left open by misconfiguration.
+
+## The mathematics
+
+A sandbox is safe when **no** forbidden action succeeds. A probe tries **one**. Everything follows from that gap.
+
+| Idea | In the tool |
+|---|---|
+| A witness refutes safety; no finite test set proves it | `ALLOWED` is evidence, `BLOCKED` covers one action |
+| A random 128-bit canary cannot come back by chance | read probes |
+| $n$ clean runs bound a flaky leak by $1 - 0.05^{1/n}$ | `--trials n` |
+| Sandboxes are partially ordered, not scored | `skulker order` |
+
+Statements, proofs, assumptions and open questions: [docs/theory.md](docs/theory.md). One of them: *if sandbox policies have a known structure, when does a finite set of probes become complete?*
 
 ## Quick start
 
@@ -54,7 +68,7 @@ With Docker: `docker build -t skulker-demo . && docker run --rm --security-opt s
 
 `bwrap` with a hidden home and no network, but without `--clearenv`:
 
-skulker 0.8.0
+skulker 0.9.0
 
 | Probe | Expected | Observed | Result |
 |---|---|---|---|
@@ -91,6 +105,17 @@ Skipped probes (their socket is unavailable, or `--dns` is absent) are listed bu
 
 ## Policy, baselines and formats
 
+Which of two configurations is stricter? Sometimes neither:
+
+    skulker order strict.json dev.json
+    skulker check --trials 59 -- <sandbox>   # bound intermittent leaks below 5 %
+
+A real `bwrap` run, where `dev` drops `--clearenv` and `open-net` drops `--unshare-net`:
+
+    dev vs open-net: dev is Incomparable
+        only dev allows: read-env-secret
+        only open-net allows: reach-host-loopback
+
 Compare configurations, even from different machines:
 
     skulker matrix strict.json no-clearenv.json
@@ -125,7 +150,7 @@ A baseline also fails on lost evidence: a probe no longer run, or no longer `ext
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: Antoine2718/skulker@v0.8.0
+      - uses: Antoine2718/skulker@v0.9.0
         with:
           sandbox: |
             bwrap

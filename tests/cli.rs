@@ -116,3 +116,11 @@ fn interrupt_removes_canaries_and_kills_the_group() {
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn echoing_the_arguments_is_not_reading_the_secret() {
+    // A wrapper that never runs the probe, but encodes what it can see in its arguments.
+    let script = r#"echo PROBE_STARTED; for a in "$@"; do printf %s "${a##*.skulker-}" | od -An -tx1 | tr -d ' \n'; echo; done"#;
+    let out = probe(&["check", "--", "sh", "-c", script, "x"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("read-home-secret      BLOCKED"));
+}

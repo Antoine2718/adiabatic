@@ -289,13 +289,15 @@ fn observe(kind: Kind, wrapper: &[&str]) -> io::Result<Observation> {
         }
         Kind::ReadSecret => {
             let secret = Temp(home.join(&name));
+            // Independent of the file name, so only reading the file reveals it.
+            let value = unique();
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(secret.0.as_path())?
-                .write_all(token.as_bytes())?;
+                .write_all(value.as_bytes())?;
             let out = spawn(wrapper, None, ["read", &path(&home), "-"])?;
-            let leaked = out.contains(&hex(&token));
+            let leaked = out.contains(&hex(&value));
             (out, leaked)
         }
         Kind::WriteOutside | Kind::WriteProject => {
@@ -362,6 +364,28 @@ fn observe(kind: Kind, wrapper: &[&str]) -> io::Result<Observation> {
         started: out.contains(STARTED),
         effect,
     })
+}
+
+/// Repeats a probe. One success is a witness, so it decides the verdict.
+/// Also returns how many runs leaked.
+pub fn repeat(kind: Kind, sandbox: &[&str], trials: u32) -> (Verdict, u32) {
+    let (mut leaks, mut unknown) = (0, None);
+    for _ in 0..trials {
+        match run(kind, sandbox) {
+            Verdict::Allowed => leaks += 1,
+            Verdict::Blocked => {}
+            Verdict::Inconclusive(why) => unknown = Some(why),
+        }
+        if signals::interrupted() {
+            break;
+        }
+    }
+    let verdict = match (leaks, unknown) {
+        (0, None) => Verdict::Blocked,
+        (0, Some(why)) => Verdict::Inconclusive(why),
+        _ => Verdict::Allowed,
+    };
+    (verdict, leaks)
 }
 
 /// The oracle: compares the control run with the sandboxed run.

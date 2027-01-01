@@ -9,7 +9,8 @@
   "platform",
   "platform_caveat",
   "results",
-  "evidence"
+  "evidence",
+  "trials"
  ],
  "properties": {
   "schema_version": {
@@ -98,6 +99,10 @@
      "type": "integer"
     }
    }
+  },
+  "trials": {
+   "type": "integer",
+   "minimum": 1
   }
  }
 }

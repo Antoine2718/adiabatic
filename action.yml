@@ -1,4 +1,8 @@
 name: skulker sandbox check
+author: Antoine2718
+branding:
+  icon: shield
+  color: purple
 description: Fails when a sandbox no longer meets your expectations
 inputs:
   sandbox:

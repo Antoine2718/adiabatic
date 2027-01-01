@@ -3,7 +3,8 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd -P)
 bin=$(cd "$here/../../target/release" && pwd -P)
-root=$(cd "$(mktemp -d)" && pwd -P)
+# A short path: macOS limits Unix socket paths to about 104 bytes.
+root=$(cd "$(mktemp -d /tmp/sk.XXXXXX)" && pwd -P)
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/home" "$root/project/.git/hooks"
 export HOME="$root/home"
