@@ -1,7 +1,7 @@
 # skulker
 **Can we trust a sandbox when it says no?** 
 
-An example of use
+An example of use (v0.9):
 
 ![Skulker running a Linux sandbox security audit with Bubblewrap, showing allowed, blocked and failed security checks](docs/example.JPG)
 
