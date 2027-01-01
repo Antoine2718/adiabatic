@@ -9,7 +9,7 @@ pub struct Row {
 
 pub fn parse_baseline(text: &str) -> Result<Vec<Row>, String> {
     if !text.contains("\"schema_version\":1,") {
-        return Err("unsupported report: regenerate it with `skulker check --json`".into());
+        return Err("unsupported report: regenerate it with `adiabatic check --json`".into());
     }
     let field = |row: &str, key: &str| {
         let (_, rest) = row.split_once(&format!("\"{key}\":\""))?;
@@ -88,12 +88,12 @@ pub fn sarif(findings: &[(String, &str, String)]) -> String {
         .iter()
         .map(|(id, level, text)| {
             format!(
-                r#"{{"ruleId":"{id}","level":"{level}","message":{{"text":"{text}"}},"locations":[{{"physicalLocation":{{"artifactLocation":{{"uri":"skulker.toml"}},"region":{{"startLine":1}}}}}}]}}"#
+                r#"{{"ruleId":"{id}","level":"{level}","message":{{"text":"{text}"}},"locations":[{{"physicalLocation":{{"artifactLocation":{{"uri":"adiabatic.toml"}},"region":{{"startLine":1}}}}}}]}}"#
             )
         })
         .collect();
     format!(
-        r#"{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"skulker"}}}},"results":[{}]}}]}}"#,
+        r#"{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"adiabatic"}}}},"results":[{}]}}]}}"#,
         results.join(",")
     )
 }

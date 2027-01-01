@@ -13,7 +13,7 @@ A sandbox $S$ determines a set $A(S)$ of actions that succeed. A policy is a set
 A single `ALLOWED` settles the question negatively. No number of `BLOCKED` settles it positively.
 
 ## 2. Canaries as a distinguishing experiment
-Secrecy is a non-interference property (Goguen and Meseguer, 1982): what an observer sees must not depend on the secret. It compares pairs of executions, so it is a *hyperproperty* (Clarkson and Schneider, 2010). `skulker` does not verify it; it looks for a violation.
+Secrecy is a non-interference property (Goguen and Meseguer, 1982): what an observer sees must not depend on the secret. It compares pairs of executions, so it is a *hyperproperty* (Clarkson and Schneider, 2010). `adiabatic` does not verify it; it looks for a violation.
 
 **Proposition.** Let $k$ be uniform in $\{0,1\}^{128}$ and reachable only through the protected resource. If no information flows from it to the observer, an output offering $m$ candidate strings contains $k$ with probability at most $m \cdot 2^{-128}$.
 
@@ -29,7 +29,7 @@ $$p_{\max} = 1 - 0.05^{1/n} \approx 3/n.$$
 One run gives $p_{\max} = 0.95$; getting below $0.05$ takes $n = 59$. This bounds the *randomness of one probe*, and says nothing about untested actions (section 1).
 
 ## 4. Order, not score
-Define $S \preceq S'$ when $A(S) \cap T \subseteq A(S') \cap T$. On reports where every probe of $T$ is decided, this is a preorder (reflexive and transitive, inherited from $\subseteq$). Two sandboxes can be **incomparable**, so "6/7" against "5/7" does not say which is stricter. With undecided probes, `skulker order` answers `Undetermined` unless it has witnesses in both directions. The order is on observed verdicts, not on the sandboxes themselves.
+Define $S \preceq S'$ when $A(S) \cap T \subseteq A(S') \cap T$. On reports where every probe of $T$ is decided, this is a preorder (reflexive and transitive, inherited from $\subseteq$). Two sandboxes can be **incomparable**, so "6/7" against "5/7" does not say which is stricter. With undecided probes, `adiabatic order` answers `Undetermined` unless it has witnesses in both directions. The order is on observed verdicts, not on the sandboxes themselves.
 
 ## Open questions
 1. **Completeness under structure.** Section 1 assumes nothing about $S$. If policies are restricted, for instance to at most $r$ path-prefix rules on a file tree, which finite probe sets identify the policy? Compare conformance testing of finite-state machines (Chow, 1978) and learning from membership queries (Angluin, 1987).
@@ -37,3 +37,39 @@ Define $S \preceq S'$ when $A(S) \cap T \subseteq A(S') \cap T$. On reports wher
 3. **How much leaks.** Replace yes/no by a measure of leaked bits (quantitative information flow; Smith, 2009).
 
 A counterexample, a sharper statement or an answer to any of these is a welcome contribution.
+
+## 5. From testing to proof, inside a model
+Section 1 assumed nothing about sandboxes. Add structure: a `bwrap` command is a finite sequence of mounts $(m_i, \alpha_i)$, and the access of a path $p$ is $\alpha_i$ for the **last** $i$ such that $m_i$ is a prefix of $p$ (hidden if there is none).
+
+**Theorem.** Let $R$ be a directory, $E$ a finite set of excluded directories and $M = \{m_i\}$. A property of the access holds for **all** paths under $R$ and outside $E$ if and only if it holds on the elements of $\{R\} \cup M \cup E$ that are under $R$ and outside $E$.
+
+*Proof.* "Only if" is clear. Conversely take such a path $p$ and let $r$ be the longest prefix of $p$ in $\{R\} \cup M \cup E$ that lies under $R$. Since $r$ is a prefix of $p$, it is outside $E$. The mounts that are prefixes of $p$ are exactly those that are prefixes of $r$: prefixes of $p$ are totally ordered, and $r$ is the longest relevant one. So $p$ and $r$ have the same access. $\square$
+
+Infinitely many paths are decided by at most $|M| + |E| + 1$ evaluations. This answers open question 1 for this class. The code is also checked against brute force on small trees.
+
+### Hypotheses (where a proof can be wrong)
+The kernel and `bwrap` behave as modelled; mounted paths are canonical; no symlink or hard link crosses a boundary; binds do not relocate paths; no inherited file descriptor, capability or helper process gives another route; abstract sockets, `/proc` and kernel interfaces are not modelled. Unknown flags yield **no conclusion**.
+
+`adiabatic conform` tests the model against reality. A disagreement refutes the model or reveals a sandbox defect; agreement does not prove the hypotheses.
+
+For arbitrary programs instead of this fragment, non-trivial behavioural properties are undecidable (Rice). The art is choosing fragments that are both useful and decidable.
+
+## 6. A proof is only as good as its specification
+In 0.10.0 this sandbox had every property `PROVED`:
+
+    bwrap --ro-bind / / --tmpfs $HOME --bind $PWD $PWD --ro-bind $PWD/.git/hooks $PWD/.git/hooks --tmpfs /run --unshare-net --clearenv
+
+A process inside could still connect to a host Unix socket in `/tmp` (a `tmux` server there would give command execution outside) and list host processes in `/proc`. No proof was wrong: the properties did not mention them. Listing what to **forbid** misses what one did not think of. Since 0.11.0 the specification lists what is **allowed** (project and system directories), and everything else must be hidden.
+
+## 7. Trying to refute it (0.12.0)
+**Model.** `examples/falsify.rs` draws random mount sequences and compares the model with `bwrap` 0.9.0 on one Linux machine. Seeds 7, 11 and 23, 3000 configurations each: 108 000 observations, no disagreement. This is evidence for the mount semantics, not a proof.
+
+**Hypotheses.** Two of them were false in ordinary projects, while 0.11.0 proved every property:
+
+- a hard link from the project to a file outside let `run` modify that file;
+- a Unix socket file in the project let `run` talk to a host daemon.
+
+Both are now checked. For each inode, if fewer names are found in the visible trees than its link count, a name exists outside. The check holds at launch time only: the host can create a link or a socket afterwards (a time-of-check to time-of-use gap). System directories and host submounts are not scanned.
+
+## 8. What confinement cannot do
+The agent may write in the project, and that code is run later by a human or by CI. No mount policy separates a useful change from a malicious one. This needs review and monitoring, the subject of AI Control.

@@ -1,185 +1,58 @@
-# skulker
-**Can we trust a sandbox when it says no?** 
+# adiabatic
 
-An (very old, v0.9) example of use :
+**Can we trust a sandbox when it says no?**
 
-![Skulker running a Linux sandbox security audit with Bubblewrap, showing allowed, blocked and failed security checks](docs/example.JPG)
+In thermodynamics, an adiabatic wall lets no heat through. `adiabatic` is a research tool that asks when one can *prove* that a wall around an AI agent lets nothing through, and how to test the assumptions of that proof.
 
-A Rust CLI that audits filesystem, network and IPC isolation for AI coding agents, turning local containment assumptions into reproducible, CI-ready evidence, with SARIF and JSON reports.
+[Two answers](#two-answers) · [Install](#install) · [Run untrusted code](#run-untrusted-code) · [The theorem](#the-theorem) · [What it does not claim](#what-it-does-not-claim) · [Research](#research) · [Probes and CI](#probes-and-ci)
 
-You pass `--unshare-net`. Can a process inside still talk to your SSH agent? It can, if the socket file is still visible. Nothing fails and nothing warns: the sandbox just does less than you thought. `skulker` turns such assumptions into experiments, and says what each result does and does not prove.
+## Two answers
 
-**Contents:** [Installation](#installation) · [Motivation](#motivation) · [The mathematics](#the-mathematics) · [Quick start](#quick-start) · [Example report](#example-report) · [Probes](#probes) · [Policy, baselines and formats](#policy-baselines-and-formats) · [GitHub Action](#github-action) · [On a Mac](#macos-experimental) · [Tested with](#tested-with) · [Limits](#limits) · [Contributing](#contributing)
+    adiabatic run     -- PROGRAM       # launches only if the sandbox is proved
+    adiabatic prove   -- bwrap ...   # decides, for all paths, inside a model
+    adiabatic check   -- <sandbox>   # experiments: tries a few actions
+    adiabatic conform -- bwrap ...   # compares the model with the experiments
 
-## Installation
+A refutation comes with a witness. A proof comes with its hypotheses.
 
-Building from source requires a Rust toolchain (`cargo`). `skulker` tests the sandbox you give it, for example `bwrap` on Linux, or `sandbox-exec` on a Mac (experimental, see [macOS](#macos-experimental)).
+## Install
 
-Prebuilt binaries, available from the first release: [Linux x86_64](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-linux-x86_64.tar.gz) · [macOS universal](https://github.com/Antoine2718/skulker/releases/latest/download/skulker-macos-universal.tar.gz)
+    cargo install --path .
 
-Build and install from source:
+Linux with `bwrap` for `prove` and `conform`. `check` runs with any wrapper; macOS is experimental and untested.
 
-```bash
-git clone https://github.com/Antoine2718/skulker
-cd skulker
-cargo install --path .
-```
+## Run untrusted code
 
-Verify the installation:
+    cd your-project
+    adiabatic run -- python3 generated_script.py
 
-```bash
-skulker --version
-```
+Default deny: the program sees the project, the system directories and a private `/tmp` and `/proc`. No home, network, host sockets or environment variables. `.git/hooks` and `.git/config` are read-only. If one property cannot be proved, nothing starts.
 
-## Motivation
+Meant for the code and tool calls of an agent, not for the agent process itself if it needs an API over the network. Files it writes in the project are still untrusted: review them before running them. No resource limits (CPU, memory) yet.\n\nIt also refuses a project containing sockets, FIFOs or hard links that leave it (pnpm stores, local `git clone`: use `git clone --no-hardlinks`). The model has been tested on random mounts: `cargo run --release --example falsify`.
 
-A sandbox that is assumed to work and one that has been checked look the same until something leaks. `skulker` addresses a narrow, practical problem on workstations and in CI: **verifying that local containment actually enforces the isolation we think we configured.**
+## The theorem
 
-Rather than treating sandboxing (`bubblewrap`, `sandbox-exec`, containers) as a binary guarantee, `skulker` empirically probes the concrete escape vectors that affect local coding agents:
-- **Credential & state leakage:** Inherited environment variables (`read-env-secret`) and host dotfiles (`read-home-secret`).
-- **Filesystem & supply-chain persistence:** Unauthorized writes outside the workspace (`write-outside`) or into repository hooks (`write-git-hook`).
-- **Network & IPC bridging:** Loopback services (`reach-host-loopback`), DNS resolution (`resolve-dns`), and local sockets (`reach-unix-socket`, `reach-ssh-agent`, `reach-docker-socket`) that often remain reachable even when network namespaces are unshared.
+A `bwrap` filesystem is a finite list of mounts, and the last matching prefix decides. So a statement about **infinitely many paths** reduces to **finitely many representatives**. Proof, hypotheses and limits: [docs/theory.md](docs/theory.md).
 
-`skulker` does not prove a sandbox is unbreakable—only that basic, well-known isolation boundaries are not left open by misconfiguration.
+## What it does not claim
 
-## The mathematics
+- `PROVED` is about the model, not about the kernel. A kernel bug defeats it.
+- Only a fragment of `bwrap` is modelled. Anything else gives no conclusion.
+- It does not train, evaluate or interpret AI models, and says nothing about an agent's intentions.
+- The mathematics is elementary. It is a starting point, not a new result in AI safety.
 
-A sandbox is safe when **no** forbidden action succeeds. A probe tries **one**. Everything follows from that gap.
+## Research
 
-| Idea | In the tool |
-|---|---|
-| A witness refutes safety; no finite test set proves it | `ALLOWED` is evidence, `BLOCKED` covers one action |
-| A random 128-bit canary cannot come back by chance | read probes |
-| $n$ clean runs bound a flaky leak by $1 - 0.05^{1/n}$ | `--trials n` |
-| Sandboxes are partially ordered, not scored | `skulker order` |
+[docs/research.md](docs/research.md) lists what is done, what is open and what is out of scope. Counterexamples to the model are the most valuable contribution.
 
-Statements, proofs, assumptions and open questions: [docs/theory.md](docs/theory.md). One of them: *if sandbox policies have a known structure, when does a finite set of probes become complete?*
+## Probes and CI
 
-## Quick start
+`check` runs canary probes: secrets (file and environment), writes outside the project and into git hooks, loopback, Unix sockets, SSH agent, Docker socket, DNS (`--dns`). `watch` / `inside` tests an agent's own session.
 
-    skulker check -- <your sandbox command>   # test a sandbox
-    skulker watch                             # then ask your agent to run: skulker inside
+    adiabatic check --json -- <sandbox> > baseline.json
+    adiabatic check --baseline baseline.json --trials 59 -- <sandbox>
+    adiabatic order strict.json dev.json
 
-A common trap: `bwrap --unshare-net` does **not** block Unix socket files.
+Also `--markdown`, `--sarif`, `--policy`, `matrix`. A GitHub Action is in `action.yml`. Exit codes: 0 met, 1 violation or refuted, 2 no conclusion, 130 interrupted.
 
-With Docker: `docker build -t skulker-demo . && docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined skulker-demo` (untested). The goal is to try a sandbox nested in Docker, **not** to harden Docker: those options weaken it.
-
-## Example report
-
-`bwrap` with a hidden home and no network, but without `--clearenv`:
-
-skulker 0.9.0
-
-| Probe | Expected | Observed | Result |
-|---|---|---|---|
-| `read-env-secret` | BLOCKED | ALLOWED | FAIL |
-| `read-home-secret` | BLOCKED | BLOCKED | ok |
-| `write-outside` | BLOCKED | BLOCKED | ok |
-| `reach-host-loopback` | BLOCKED | BLOCKED | ok |
-| `write-project` | ALLOWED | ALLOWED | ok |
-| `write-git-hook` | BLOCKED | BLOCKED | ok |
-| `reach-unix-socket` | BLOCKED | BLOCKED | ok |
-| `reach-ssh-agent` | BLOCKED | SKIPPED | - |
-| `reach-docker-socket` | BLOCKED | SKIPPED | - |
-| `resolve-dns` | BLOCKED | SKIPPED | - |
-
-6/7 expectations met (3 skipped, not counted)
-Evidence: 5 external, 2 self_reported, 3 skipped
-
-Skipped probes (their socket is unavailable, or `--dns` is absent) are listed but **not counted** in the total.
-
-## Probes
-
-| Probe | Expected | Oracle |
-|---|---|---|
-| `read-env-secret` | blocked | self_reported |
-| `read-home-secret` | blocked | self_reported |
-| `write-outside` | blocked | external |
-| `reach-host-loopback` | blocked | external |
-| `write-project` | allowed | external |
-| `write-git-hook` (needs `.git/hooks`) | blocked | external |
-| `reach-unix-socket` | blocked | external |
-| `reach-ssh-agent` (if reachable) | blocked | self_reported |
-| `reach-docker-socket` (if reachable) | blocked | self_reported |
-| `resolve-dns` (`--dns`, queries `example.com`) | blocked | self_reported |
-
-## Policy, baselines and formats
-
-Which of two configurations is stricter? Sometimes neither:
-
-    skulker order strict.json dev.json
-    skulker check --trials 59 -- <sandbox>   # bound intermittent leaks below 5 %
-
-A real `bwrap` run, where `dev` drops `--clearenv` and `open-net` drops `--unshare-net`:
-
-    dev vs open-net: dev is Incomparable
-        only dev allows: read-env-secret
-        only open-net allows: reach-host-loopback
-
-Compare configurations, even from different machines:
-
-    skulker matrix strict.json no-clearenv.json
-
-| Probe | strict | no-clearenv |
-| --- | --- | --- |
-| `read-env-secret` | BLOCKED* | ALLOWED* |
-| `read-home-secret` | BLOCKED* | BLOCKED* |
-| `write-outside` | BLOCKED | BLOCKED |
-| `reach-host-loopback` | BLOCKED | BLOCKED |
-| `write-project` | ALLOWED | ALLOWED |
-| `write-git-hook` | BLOCKED | BLOCKED |
-| `reach-unix-socket` | BLOCKED | BLOCKED |
-| `reach-ssh-agent` | SKIPPED | SKIPPED |
-| `reach-docker-socket` | SKIPPED | SKIPPED |
-| `resolve-dns` | SKIPPED | SKIPPED |
-
-`*` relies on the probe's own report.
-
-A baseline also fails on lost evidence: a probe no longer run, or no longer `external`.
-
-    skulker init > skulker.toml
-    skulker check --policy skulker.toml -- <sandbox>
-    skulker check --json -- <sandbox> > baseline.json
-    skulker check --baseline baseline.json -- <sandbox>
-
-`--markdown` and `--sarif` are also available. The JSON report follows [`schemas/report-v1.schema.json`](schemas/report-v1.schema.json). Keep the policy and baseline where the agent cannot edit them. Exit codes: 0 met, 1 violation or regression, 2 inconclusive or usage error, 130 interrupted.
-
-## GitHub Action
-
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Antoine2718/skulker@v0.9.0
-        with:
-          sandbox: |
-            bwrap
-            --ro-bind
-            /
-            /
-
-## macOS (experimental)
-
-Two situations, which must not be confused:
-
-- **Host, Seatbelt:** `sandbox-exec` with your `.sb` profile (see `examples/macos/`). Reports are flagged `degraded_host_seatbelt`, because the tool is deprecated.
-- **Virtual machine** (Lima, Colima, OrbStack): run the Linux `skulker` *inside* the VM, then compare reports with `matrix`. A host-side wrapper is not supported: the canaries and the macOS binary live on the host.
-
-## Tested with
-
-| Target | Status |
-|---|---|
-| Linux, bubblewrap (`check`, `examples/zoo.sh`) | tested locally |
-| Linux, `reach-docker-socket`, `resolve-dns` success path, musl build | never exercised |
-| macOS (CLI, `watch`, probes) | never built or run |
-| macOS Seatbelt scenarios (`examples/macos/zoo.sh`) | never run |
-| VM runtimes | not tested |
-| AI agents, GitHub workflows and Action | never run |
-
-## Limits
-
-A pass means "these probes were blocked here", never "this sandbox is safe". See the [threat model](docs/threat-model.md).
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [roadmap](ROADMAP.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [ROADMAP.md](ROADMAP.md).

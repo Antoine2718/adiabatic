@@ -6,4 +6,4 @@ COPY . .
 RUN cargo install --path . --locked
 WORKDIR /demo
 RUN mkdir -p .git/hooks
-CMD ["skulker", "check", "--", "bwrap", "--ro-bind", "/", "/", "--bind", "/demo", "/demo", "--unshare-net", "--clearenv"]
+CMD ["adiabatic", "check", "--", "bwrap", "--ro-bind", "/", "/", "--bind", "/demo", "/demo", "--unshare-net", "--clearenv"]

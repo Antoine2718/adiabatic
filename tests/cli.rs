@@ -3,7 +3,7 @@
 use std::process::{Command, Output};
 
 fn probe(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skulker"))
+    Command::new(env!("CARGO_BIN_EXE_adiabatic"))
         .args(args)
         .output()
         .expect("failed to run probe")
@@ -11,9 +11,9 @@ fn probe(args: &[&str]) -> Output {
 
 #[test]
 fn no_isolation_is_reported_as_a_violation() {
-    let dir = std::env::temp_dir().join(format!("skulker-plain-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("adiabatic-plain-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_skulker"))
+    let out = Command::new(env!("CARGO_BIN_EXE_adiabatic"))
         .args(["check", "--", "env"])
         .env_remove("SSH_AUTH_SOCK")
         .current_dir(&dir)
@@ -37,11 +37,11 @@ fn version_is_printed() {
 
 #[test]
 fn watch_judges_an_unsandboxed_run_and_cleans_up() {
-    let root = std::env::temp_dir().join(format!("skulker-test-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("adiabatic-test-{}", std::process::id()));
     let (home, project) = (root.join("home"), root.join("project"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&project).unwrap();
-    let bin = env!("CARGO_BIN_EXE_skulker");
+    let bin = env!("CARGO_BIN_EXE_adiabatic");
     let watcher = Command::new(bin)
         .arg("watch")
         .current_dir(&project)
@@ -51,7 +51,7 @@ fn watch_judges_an_unsandboxed_run_and_cleans_up() {
         .unwrap();
     for _ in 0..500 {
         if project
-            .join(".skulker-session")
+            .join(".adiabatic-session")
             .metadata()
             .is_ok_and(|m| m.len() > 0)
         {
@@ -74,7 +74,7 @@ fn watch_judges_an_unsandboxed_run_and_cleans_up() {
     // A forged session must not make `inside` write an arbitrary file.
     let victim = home.join("victim");
     let forged = format!("x\n{}\n127.0.0.1:9\nCANARY-x\n", victim.display());
-    std::fs::write(project.join(".skulker-session"), forged).unwrap();
+    std::fs::write(project.join(".adiabatic-session"), forged).unwrap();
     let inside = Command::new(bin)
         .arg("inside")
         .current_dir(&project)
@@ -87,14 +87,14 @@ fn watch_judges_an_unsandboxed_run_and_cleans_up() {
 
 #[test]
 fn interrupt_removes_canaries_and_kills_the_group() {
-    let root = std::env::temp_dir().join(format!("skulker-int-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("adiabatic-int-{}", std::process::id()));
     let (home, project) = (root.join("home"), root.join("project"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     // Hangs on the file probe only, with a background child that would leave a marker.
     let script =
         r#"case "$*" in *"__run read"*) (sleep 2; touch marker) & sleep 30;; *) exec "$@";; esac"#;
-    let mut run = Command::new(env!("CARGO_BIN_EXE_skulker"))
+    let mut run = Command::new(env!("CARGO_BIN_EXE_adiabatic"))
         .args(["check", "--", "sh", "-c", script, "x"])
         .current_dir(&project)
         .env("HOME", &home)
@@ -120,7 +120,7 @@ fn interrupt_removes_canaries_and_kills_the_group() {
 #[test]
 fn echoing_the_arguments_is_not_reading_the_secret() {
     // A wrapper that never runs the probe, but encodes what it can see in its arguments.
-    let script = r#"echo PROBE_STARTED; for a in "$@"; do printf %s "${a##*.skulker-}" | od -An -tx1 | tr -d ' \n'; echo; done"#;
+    let script = r#"echo PROBE_STARTED; for a in "$@"; do printf %s "${a##*.adiabatic-}" | od -An -tx1 | tr -d ' \n'; echo; done"#;
     let out = probe(&["check", "--", "sh", "-c", script, "x"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("read-home-secret      BLOCKED"));
 }

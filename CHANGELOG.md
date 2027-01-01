@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.12.0]\n- Fix: hard links and sockets in the project bypassed `run`. New property `no-foreign-resource`, falsification campaign.\n\n## [0.11.0]
+- `run`: default-deny launcher that refuses to start without a proof. New properties: read confinement, host processes, git config. `--ro-bind / /` is now refuted.
+
+## [0.10.0]
+- Renamed to adiabatic. Formal model of `bwrap`: `prove` and `conform`.
+
 ## [0.9.0]
 - Fix: `read-home-secret` canary was derivable from the file name.
 - `order`, `--trials`, theory note.
@@ -12,7 +18,7 @@
 - Experimental macOS build, portable Action script, download links.
 
 ## [0.6.0]
-- Renamed to skulker. Canary Unix socket, `--baseline`, `--sarif`, safer Action inputs.
+- Renamed to adiabatic. Canary Unix socket, `--baseline`, `--sarif`, safer Action inputs.
 - `watch`: `NOT OBSERVED` is now `NO_EFFECT_SEEN`, marked `unproven`.
 
 ## [0.5.0]

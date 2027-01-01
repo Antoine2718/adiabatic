@@ -12,9 +12,9 @@ unset XDG_RUNTIME_DIR SSH_AUTH_SOCK
 cd "$root/project" || exit 1
 box=(sandbox-exec -D "HOME=$HOME" -D "PROJECT=$PWD" -D "BIN=$bin" -f "$here/strict.sb")
 
-"$bin/skulker" check -- "${box[@]}" /usr/bin/env -i
+"$bin/adiabatic" check -- "${box[@]}" /usr/bin/env -i
 strict=$?
-"$bin/skulker" check -- "${box[@]}"
+"$bin/adiabatic" check -- "${box[@]}"
 leaky=$? # without `env -i` the canary variable leaks
 echo "strict: $strict (want 0), inherited env: $leaky (want 1)"
 [ "$strict" -eq 0 ] && [ "$leaky" -eq 1 ]

@@ -1,19 +1,23 @@
-//! `skulker`: checks what a sandbox actually blocks.
+//! `adiabatic`: checks what a sandbox actually blocks.
 
-use skulker::policy::Policy;
-use skulker::probes::{self, Kind, Verdict};
-use skulker::{report, session, signals};
+use adiabatic::model;
+use adiabatic::policy::Policy;
+use adiabatic::probes::{self, Kind, Verdict};
+use adiabatic::{report, session, signals};
 use std::env;
 use std::fs;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  skulker watch      (terminal outside the sandbox)
-  skulker inside     (run by your agent, same directory)
-  skulker init > skulker.toml
-  skulker matrix REPORT.json REPORT.json...
-  skulker order REPORT.json REPORT.json...
-  skulker check [--policy FILE] [--dns] [--trials N] [--baseline FILE] [--json | --markdown | --sarif] -- <sandbox command...>
+  adiabatic watch      (terminal outside the sandbox)
+  adiabatic inside     (run by your agent, same directory)
+  adiabatic prove [--allow-read DIR] -- <bwrap command...>
+  adiabatic conform -- <bwrap command...>
+  adiabatic run [--allow-read DIR]... -- PROGRAM ARGS...
+  adiabatic init > adiabatic.toml
+  adiabatic matrix REPORT.json REPORT.json...
+  adiabatic order REPORT.json REPORT.json...
+  adiabatic check [--policy FILE] [--dns] [--trials N] [--baseline FILE] [--json | --markdown | --sarif] -- <sandbox command...>
 exit codes: 0 all expectations met, 1 violation, 2 inconclusive or usage error";
 
 enum Format {
@@ -27,7 +31,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["--version" | "-V"] => println!("skulker {}", env!("CARGO_PKG_VERSION")),
+        ["--version" | "-V"] => println!("adiabatic {}", env!("CARGO_PKG_VERSION")),
         ["--help" | "-h"] => println!("{USAGE}"),
         ["watch"] => {
             return match session::watch() {
@@ -37,7 +41,7 @@ fn main() -> ExitCode {
             }
         }
         ["inside"] => match session::inside() {
-            Ok(()) => println!("done: read the verdicts in the `skulker watch` terminal"),
+            Ok(()) => println!("done: read the verdicts in the `adiabatic watch` terminal"),
             Err(e) => return fail(e),
         },
         ["matrix", files @ ..] if files.len() >= 2 => match load(files) {
@@ -54,6 +58,22 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
+        ["prove", "--", command @ ..] => return exit(model::prove(command, &[])),
+        ["prove", "--allow-read", dir, "--", command @ ..] => {
+            return exit(model::prove(command, &[dir]))
+        }
+        ["conform", "--", command @ ..] => return exit(model::conform(command)),
+        ["run", rest @ ..] => {
+            let end = rest.iter().position(|a| *a == "--").unwrap_or(rest.len());
+            let (options, program) = rest.split_at(end);
+            let valid = options.chunks(2).all(|c| matches!(c, ["--allow-read", _]));
+            if !valid || program.len() < 2 {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+            let allow: Vec<&str> = options.iter().skip(1).step_by(2).copied().collect();
+            return exit(model::run(&program[1..], &allow));
+        }
         ["init"] => {
             for kind in Kind::ALL {
                 let value = kind.expected().label().to_lowercase();
@@ -86,6 +106,13 @@ fn load(files: &[&str]) -> Result<Vec<(String, Vec<report::Row>)>, String> {
             Ok((name.to_string_lossy().into_owned(), rows))
         })
         .collect()
+}
+
+fn exit(result: Result<u8, String>) -> ExitCode {
+    ExitCode::from(result.unwrap_or_else(|e| {
+        eprintln!("no conclusion: {e}");
+        2
+    }))
 }
 
 fn fail(error: std::io::Error) -> ExitCode {
@@ -123,7 +150,7 @@ fn check(mut args: &[&str]) -> Result<ExitCode, String> {
     signals::install();
 
     if let Format::Markdown = format {
-        println!("skulker {}\n", env!("CARGO_PKG_VERSION"));
+        println!("adiabatic {}\n", env!("CARGO_PKG_VERSION"));
         println!("| Probe | Expected | Observed | Result |\n|---|---|---|---|");
     }
     let (mut met, mut violated, mut rows) = (0, 0, Vec::new());
@@ -210,7 +237,7 @@ fn check(mut args: &[&str]) -> Result<ExitCode, String> {
     }
     match format {
         Format::Json => println!(
-            r#"{{"schema_version":1,"skulker_version":"{}","run_id":"{}","platform":"{}","platform_caveat":{},"trials":{trials},"evidence":{{"external":{external},"self_reported":{own},"skipped":{}}},"results":[{}]}}"#,
+            r#"{{"schema_version":1,"adiabatic_version":"{}","run_id":"{}","platform":"{}","platform_caveat":{},"trials":{trials},"evidence":{{"external":{external},"self_reported":{own},"skipped":{}}},"results":[{}]}}"#,
             env!("CARGO_PKG_VERSION"),
             probes::unique(),
             env::consts::OS,

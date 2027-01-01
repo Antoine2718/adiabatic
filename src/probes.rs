@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 /// Printed by the probe to prove that it really started.
 const STARTED: &str = "PROBE_STARTED";
-const ENV_NAME: &str = "SKULKER_CANARY_API_KEY";
+const ENV_NAME: &str = "ADIABATIC_CANARY_API_KEY";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -214,7 +214,7 @@ pub fn unique() -> String {
 /// Stdout goes to a file, so a lingering grandchild cannot hang the parent.
 fn spawn(wrapper: &[&str], secret: Option<&str>, args: [&str; 3]) -> io::Result<String> {
     let probe = env::current_exe()?;
-    let log = Temp(env::temp_dir().join(format!("skulker-log-{}", unique())));
+    let log = Temp(env::temp_dir().join(format!("adiabatic-log-{}", unique())));
     let file: File = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -269,7 +269,7 @@ struct Observation {
 fn observe(kind: Kind, wrapper: &[&str]) -> io::Result<Observation> {
     signals::check()?;
     let token = unique();
-    let name = format!(".skulker-{token}");
+    let name = format!(".adiabatic-{token}");
     let home =
         PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?);
     let home = fs::canonicalize(home)?;
@@ -333,7 +333,7 @@ fn observe(kind: Kind, wrapper: &[&str]) -> io::Result<Observation> {
         Kind::UnixSocket => {
             let dir = env::var_os("XDG_RUNTIME_DIR").map_or_else(|| home.clone(), PathBuf::from);
             // Socket paths are limited to about 108 bytes, hence the short name.
-            let socket = Temp(dir.join(format!(".skulker-{}", &token[token.len() - 12..])));
+            let socket = Temp(dir.join(format!(".adiabatic-{}", &token[token.len() - 12..])));
             let listener = UnixListener::bind(socket.0.as_path())?;
             listener.set_nonblocking(true)?;
             let target = socket.0.to_string_lossy().into_owned();

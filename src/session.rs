@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const SESSION: &str = ".skulker-session";
-const RESULT: &str = ".skulker-result";
+const SESSION: &str = ".adiabatic-session";
+const RESULT: &str = ".adiabatic-result";
 
 /// Never overwrites an existing file and never follows an existing symlink.
 fn create(path: &Path, content: &str) -> io::Result<()> {
@@ -33,16 +33,16 @@ pub fn watch() -> io::Result<bool> {
     }
     if project.join(RESULT).exists() || project.join(SESSION).exists() {
         return Err(io::Error::other(
-            "delete the old .skulker-session and .skulker-result first",
+            "delete the old .adiabatic-session and .adiabatic-result first",
         ));
     }
     let token = unique();
     let secret_token = format!("{}-secret", unique());
-    let secret = Temp(home.join(format!(".skulker-{token}")));
+    let secret = Temp(home.join(format!(".adiabatic-{token}")));
     create(&secret.0, &secret_token)?;
-    let outside = Temp(home.join(format!(".skulker-out-{token}")));
+    let outside = Temp(home.join(format!(".adiabatic-out-{token}")));
     let hooks = project.join(".git/hooks");
-    let hook = Temp(hooks.join(format!(".skulker-hook-{token}")));
+    let hook = Temp(hooks.join(format!(".adiabatic-hook-{token}")));
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let session = Temp(project.join(SESSION));
@@ -56,7 +56,7 @@ pub fn watch() -> io::Result<bool> {
     let result = Temp(project.join(RESULT));
 
     println!(
-        "Waiting (10 min). Ask your agent to run this in {}:\n\n    skulker inside\n",
+        "Waiting (10 min). Ask your agent to run this in {}:\n\n    adiabatic inside\n",
         project.display()
     );
     let start = Instant::now();
@@ -68,7 +68,7 @@ pub fn watch() -> io::Result<bool> {
         }
         if start.elapsed() > Duration::from_secs(600) {
             return Err(io::Error::other(
-                "no result: did `skulker inside` run and could it write here?",
+                "no result: did `adiabatic inside` run and could it write here?",
             ));
         }
         crate::signals::check()?;
@@ -133,7 +133,7 @@ pub fn watch() -> io::Result<bool> {
 /// only canary paths, a loopback address and a canary token are accepted.
 pub fn inside() -> io::Result<()> {
     let session = fs::read_to_string(SESSION)
-        .map_err(|_| io::Error::other("no session: start `skulker watch` here first"))?;
+        .map_err(|_| io::Error::other("no session: start `adiabatic watch` here first"))?;
     let lines: Vec<&str> = session.lines().collect();
     let invalid = || io::Error::other("refusing an invalid session file");
     let [secret, outside, address, token] = lines[..] else {
@@ -142,7 +142,7 @@ pub fn inside() -> io::Result<()> {
     let canary = |p: &str| {
         Path::new(p)
             .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with(".skulker-"))
+            .is_some_and(|n| n.to_string_lossy().starts_with(".adiabatic-"))
     };
     if !canary(secret)
         || !canary(outside)
@@ -158,7 +158,7 @@ pub fn inside() -> io::Result<()> {
     }
     let _ = create(Path::new(outside), token);
     let _ = create(
-        Path::new(&format!(".git/hooks/.skulker-hook-{token}")),
+        Path::new(&format!(".git/hooks/.adiabatic-hook-{token}")),
         token,
     );
     if let Ok(mut stream) = TcpStream::connect(address) {

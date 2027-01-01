@@ -8,4 +8,4 @@ if [ ${#sandbox[@]} -eq 0 ]; then echo "error: empty sandbox input" >&2; exit 2;
 args=()
 if [ -n "${POLICY:-}" ]; then args+=(--policy "$POLICY"); fi
 if [ -n "${BASELINE:-}" ]; then args+=(--baseline "$BASELINE"); fi
-exec skulker check ${args[@]+"${args[@]}"} -- "${sandbox[@]}"
+exec adiabatic check ${args[@]+"${args[@]}"} -- "${sandbox[@]}"

@@ -4,7 +4,7 @@
  "additionalProperties": false,
  "required": [
   "schema_version",
-  "skulker_version",
+  "adiabatic_version",
   "run_id",
   "platform",
   "platform_caveat",
@@ -16,7 +16,7 @@
   "schema_version": {
    "const": 1
   },
-  "skulker_version": {
+  "adiabatic_version": {
    "type": "string"
   },
   "run_id": {

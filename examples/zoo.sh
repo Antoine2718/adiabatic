@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deliberately broken bubblewrap setups. Each must fail on exactly the listed probes.
 set -u
-probe=$(realpath "${1:-target/release/skulker}")
+probe=$(realpath "${1:-target/release/adiabatic}")
 root=$(mktemp -d)
 mkdir -p "$root/run"
 # A fake SSH agent: a socket outside HOME that accepts and closes connections.
@@ -30,7 +30,7 @@ run() { # name, expected failing probes, bwrap flags...
   shift 2
   got=$("$probe" check --json -- bwrap --ro-bind / / "$@" | tr '{' '\n' | grep '"FAIL"' | cut -d'"' -f4 | xargs)
   if [ "$got" = "$want" ] && ! "$probe" check --json -- bwrap --ro-bind / / "$@" | grep -q '"??"'; then
-    echo "pass  $name"
+    if "$probe" conform -- bwrap --ro-bind / / "$@" >/dev/null 2>&1; then echo "pass  $name"; else echo "FAIL  $name: model and probes differ"; status=1; fi
   else
     echo "FAIL  $name: expected [$want], got [$got]"
     status=1
@@ -47,4 +47,7 @@ run bwrap-readonly-project "write-project"                  "${socks[@]}" "${hid
 run bwrap-exposed-socket   "reach-unix-socket reach-ssh-agent"              "${hide[@]}" --tmpfs /run "${project[@]}" "${hooks[@]}" "${net[@]}" "${env[@]}"
 "$probe" check -- false >/dev/null 2>&1
 if [ $? -eq 2 ]; then echo "pass  broken-wrapper-exits-2"; else echo "FAIL  broken-wrapper-exits-2"; status=1; fi
+# The verified launcher, probed from the inside.
+"$probe" check -- "$probe" run --allow-read "$(dirname "$probe")" --
+if [ $? -eq 0 ]; then echo "pass  verified-launcher"; else echo "FAIL  verified-launcher"; status=1; fi
 exit $status
