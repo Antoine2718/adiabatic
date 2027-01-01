@@ -1,10 +1,6 @@
 # skulker
 **Can we trust a sandbox when it says no?** 
 
-![Illustration of a skulker report](docs/demo_check.jpeg)
-
-*Illustration, not a screenshot.*
-
 A Rust CLI that audits filesystem, network and IPC isolation for AI coding agents, turning local containment assumptions into reproducible, CI-ready evidence, with SARIF and JSON reports.
 
 You pass `--unshare-net`. Can a process inside still talk to your SSH agent? It can, if the socket file is still visible. Nothing fails and nothing warns: the sandbox just does less than you thought. `skulker` turns such assumptions into experiments, and says what each result does and does not prove.
