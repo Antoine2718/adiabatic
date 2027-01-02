@@ -1,65 +1,36 @@
-# Blind-spot audit
+# Blind spots
 
-Everything `adiabatic` does not prove, grouped by the layer that should eventually carry
-it. The honest value of the tool is that this list is written down, not that it is empty.
+What `adiabatic` does not cover, and what would be needed.
 
-## Execution wall (mostly built)
+## The wall
+- **The kernel and `bwrap` are trusted.** A flaw in either defeats every proof.
+- **Writes are immediate.** `write` changes your real files. Nothing is staged for review.
+- **Checks happen at launch.** The host can add a link, a socket or a file matching a
+  `deny` pattern afterwards.
+- **Ways in without a path** are closed one by one (theory, section 9). The list is not
+  proved complete. A filter on system calls would bound it.
+- **No limit** on the number of processes, disk space or output. Memory and CPU limits
+  apply to each process, not to their sum.
+- **New repositories** created by the program are reported afterwards, not prevented.
+- **The network is all or nothing.**
 
-- **Kernel and `bwrap` correctness.** Every `PROVED` is relative to the model of the
-  kernel, not the kernel. A namespace-escape bug defeats it.
-- **Fragment only.** Flags the mount model does not know yield `NO_CONCLUSION`, never a
-  silent pass.
-- **TOCTOU.** Hazard checks (hard links, sockets, foreign resources) run at launch. The
-  host can create a link or socket afterwards. Narrowing this needs a snapshot or a
-  post-`pivot_root` re-check; not built.
-- **Path-less handles.** Descriptors, System V IPC, the session keyring and kernel
-  settings are reached without a path and are closed one by one (theory §9). The list is
-  from enumeration, not a completeness proof. A seccomp allowlist would bound it; not
-  built.
-- **Root caller.** As real root the program keeps root's uid and can read root-owned
-  files by owner permission. `run` refuses unless `--allow-root`.
+## The readers
+- **A declaration is only tested by the runs you observe.** One run refutes; no run proves
+  that nobody else reads. Observe each important command, on each machine where it differs.
+- **People and editors are not observed.** An editor that runs project tasks is a reader:
+  declare it.
+- **Daemons are not followed.** With Docker, Nix or Bazel, the work happens elsewhere.
+  `observe` then answers `NO_CONCLUSION`.
+- **Parsing or executing** cannot be told apart in a trace. `uses as code` is a guess from
+  the program and the file name. The guess is only used in the cautious direction.
+- **The observed command can notice the tracer**, and a hostile one could behave
+  differently. Observe your own tools, before the agent has changed them.
+- **`declassify` is trust.** Nothing checks it.
+- **A person who reads freely** makes the question unanswerable: `READER_UNBOUNDED`.
 
-## Reader graph (core built, enforcement not)
+## Information
+- Declared channel capacities are not enforced, and covert channels are not counted.
+- The number of bits says nothing about what they can trigger.
 
-- **The graph is declared, not observed.** `prove-policy` trusts the `readers` block. If
-  a real downstream process opens the agent's files and is not in the block, the model is
-  wrong and says nothing. **Reader-conformance** — watch, with `fanotify`/`inotify`, which
-  host processes open files in the writable trees after a session, and refute the model on
-  any undeclared opener — is designed and not built. It is the reader-graph analogue of
-  `conform` for the wall.
-- **Conjunctive delegation.** The model has single-edge delegation. A reader that acts
-  only on two artifacts together (a quorum, a co-signed change) is not expressed. The
-  access-matrix literature (Sandhu's typed access matrix) is the place to extend it, and
-  the decidability frontier there is sharp (HRU is undecidable in general, PSPACE-complete
-  without creation).
-- **Revocation.** Authority is monotone here: once an edge exists it stays. Non-monotone
-  revocation (a reader that loses a right) is unmodelled.
-- **The human is an unbounded interpreter.** Free text is a program for a person, so a
-  human reading arbitrary output makes safety unclosable, correctly reported as
-  `READER_UNBOUNDED`. The only escape is to restrict the human to a finite, pre-approved
-  action set — a product decision, not a theorem. No theorem is claimed for an unbounded
-  human, and any tool that claims one should be distrusted.
-
-## Information flow (specified, not built)
-
-- **Joint capacity.** Per-channel metrics are wrong (`K`, `S ⊕ K`). The right bound is a
-  min-cut on the flow graph (McCamant & Ernst), giving total leaked bits. Not computed.
-- **Acceptability of each gate value.** A one-bit output can still carry "deploy". A
-  bounded output gate needs every possible value checked, not just their count.
-- **Trained artifacts.** If the agent's output is a model, undetectable backdoors exist
-  under cryptographic assumptions (Goldwasser et al.): content inspection cannot catch
-  them. Only bounding the reader's authority helps.
-
-## Resource limits (partly built)
-
-- **Built:** `max_cpu_seconds` (`RLIMIT_CPU`) and `max_memory_bytes` (`RLIMIT_AS`),
-  enforced per process. `RLIMIT_AS` counts all mapped memory, so a tight value can stop an
-  interpreter from starting; set it with headroom.
-- **Not built:** `max_pids` (`RLIMIT_NPROC` is per-user, not per-sandbox; a cgroup is the
-  right tool) and `max_output_bytes` (declared and reported only).
-
-## Distribution and CI (unverified here)
-
-- The musl and macOS builds and every GitHub workflow have not run in this environment.
-- `network loopback` does not compile (bwrap cannot give loopback-only); it is
-  `NO_CONCLUSION`.
+## Not tested anywhere yet
+The macOS and musl builds, and every GitHub workflow.

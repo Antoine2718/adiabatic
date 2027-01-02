@@ -1,0 +1,19 @@
+// The deployment needs the agent's code AND an approval the agent cannot write.
+// `reads_all` means every tree is required; `reads` means any of them is enough.
+// prove-policy: READERS_CLOSED. `observe` fails if the approval is never looked at.
+policy "two-person rule" {
+  filesystem {
+    read_only "./"
+    write     "./src"
+  }
+  network none
+  ipc none
+  domains {
+    domain agent  { authority: inert }
+    domain deploy { authority: run_code }
+  }
+  readers {
+    reader gate in deploy reads_all "./src", "./approvals" interprets executable
+  }
+  assert no_amplification(agent)
+}

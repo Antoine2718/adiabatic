@@ -1,0 +1,106 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "schema_version",
+  "adiabatic_version",
+  "command",
+  "exit",
+  "reader",
+  "verdict",
+  "scope",
+  "divergences",
+  "open",
+  "observed"
+ ],
+ "properties": {
+  "schema_version": {
+   "const": 1
+  },
+  "adiabatic_version": {
+   "type": "string"
+  },
+  "command": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "exit": {
+   "type": "integer"
+  },
+  "reader": {
+   "type": "string"
+  },
+  "verdict": {
+   "enum": [
+    "CONFORMS",
+    "DIVERGES",
+    "NO_CONCLUSION"
+   ]
+  },
+  "scope": {
+   "type": "string"
+  },
+  "divergences": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "link",
+     "witness"
+    ],
+    "properties": {
+     "link": {
+      "type": "string"
+     },
+     "witness": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "open": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "observed": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "path",
+     "act",
+     "program",
+     "confined"
+    ],
+    "properties": {
+     "path": {
+      "type": "string"
+     },
+     "act": {
+      "enum": [
+       "runs",
+       "uses as code",
+       "reads",
+       "lists",
+       "looks for",
+       "checks"
+      ]
+     },
+     "program": {
+      "type": "string"
+     },
+     "confined": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ }
+}

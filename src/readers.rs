@@ -5,14 +5,24 @@
 //! interpreted by a downstream reader — CI, a maintainer, another agent — with that
 //! reader's authority. So the unit of analysis is the pair (wall, reader graph).
 //!
-//! We model a finite set of domains, each with an authority, and edges "the agent can
-//! influence this reader". `Auth*(agent)` is the join of the authorities reachable from
-//! the agent. Non-amplification asks that this closure add nothing. Everything here is a
-//! finite reachability computation: decidable in linear time. What stays undecidable is
-//! judging whether a given artifact is benign (Rice) — which we never attempt.
+//! `Auth*(agent)` is the authority the agent can reach by influencing readers, taken as a
+//! least fixpoint so that chains compose: the agent drives CI, CI writes a script, a
+//! deploy reader runs it. Three refinements make the model faithful:
+//!
+//!   * **Conjunctive delegation.** A reader may need *all* of several guard trees. A
+//!     two-person-rule gate needs the agent's artifact AND an independent approval the
+//!     agent cannot write, so it does not amplify the agent.
+//!   * **Domain write targets.** Whatever a reader writes after reading the agent's output
+//!     carries the agent's influence, even if the reader executed nothing: a copy is enough.
+//!   * **Declassification gates.** A reader marked as sanitising consumes the agent's
+//!     output but its emissions are endorsed, so it fires without extending the chain.
+//!
+//! The fixpoint is monotone over a finite lattice, hence reached in finitely many steps:
+//! decidable in polynomial time. What stays undecidable is judging an artifact benign
+//! (Rice), which we never attempt — we bound the reader's authority instead.
 
-use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 
 /// A total order of authority. Reading a text file gives a human `Unbounded` power,
 /// because prose is a program for a person; an executable read by CI gives `RunCode`.
@@ -60,158 +70,276 @@ pub enum Interpret {
     Executable,
 }
 
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Domain {
     pub name: String,
     pub authority: Authority,
+    /// Trees this domain writes after reading. They carry influence further.
+    pub writes: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Reader {
     pub name: String,
     pub domain: String,
-    /// The path prefix this reader consumes (already resolved to an absolute prefix).
-    pub reads: String,
+    pub guards: Vec<String>,
+    /// `reads_all`: acts only when every guard agrees (a two-person rule). Otherwise one
+    /// guard is enough, which is the ordinary meaning of reading several directories.
+    pub all: bool,
     pub interprets: Interpret,
+    /// A trusted sanitiser: what it writes no longer carries the agent's influence.
+    pub declassifies: bool,
 }
 
-/// The decided relation of the agent to its downstream readers.
+/// A reader whose authority the agent can borrow, and how.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Closure {
-    /// No reachable reader exceeds the agent's own authority.
-    NonAmplifying,
-    /// A reachable reader runs with bounded but strictly greater authority.
-    /// Carries the witness edge (reader, authority).
-    Amplifies(String, Authority),
-    /// A reachable reader is an unbounded interpreter. Safety cannot be closed.
-    Unbounded(String),
+pub struct Reached {
+    pub reader: String,
+    pub authority: Authority,
+    /// Trees and readers in turn, from the agent's own tree to this reader.
+    pub path: Vec<String>,
 }
 
-/// Computes `Auth*(agent)` over the graph and classifies it.
-///
-/// An edge agent -> reader exists when the reader consumes a path the agent can write
-/// (a `cow_write` prefix) and either executes it or is itself unbounded. `agent_authority`
-/// is the authority of the agent domain itself (what it may already do outside the wall).
-pub fn close(
-    agent_authority: Authority,
+/// Trees carrying influence, each with the path that brought it there.
+type Influence = Vec<(String, Vec<String>)>;
+
+/// The least fixpoint. `agent(guard)` says whether the agent itself can write something
+/// under `guard` or above it. Each pass settles at least one reader, so it terminates.
+pub fn reach(domains: &[Domain], readers: &[Reader], agent: impl Fn(&str) -> bool) -> Vec<Reached> {
+    let refs: Vec<&Reader> = readers.iter().collect();
+    spread(domains, refs, &agent, &mut Vec::new())
+}
+
+fn spread(
     domains: &[Domain],
-    readers: &[Reader],
-    writable: &[String],
-) -> Closure {
-    let authority_of: BTreeMap<&str, Authority> = domains
-        .iter()
-        .map(|d| (d.name.as_str(), d.authority))
-        .collect();
-
-    // Worst reachable reader first keeps the witness meaningful.
-    let mut amplifier: Option<(&str, Authority)> = None;
-    let mut unbounded: Option<&str> = None;
-    for reader in readers {
-        let reaches_agent_output = writable.iter().any(|w| prefix_overlaps(w, &reader.reads));
-        if !reaches_agent_output {
-            continue;
+    mut pending: Vec<&Reader>,
+    agent: &impl Fn(&str) -> bool,
+    influence: &mut Influence,
+) -> Vec<Reached> {
+    let mut reached = Vec::new();
+    loop {
+        let before = pending.len();
+        pending.retain(|reader| {
+            let source = |guard: &String| -> Option<Vec<String>> {
+                if agent(guard) {
+                    return Some(vec![guard.clone()]);
+                }
+                let via = influence.iter().find(|(tree, _)| overlap(tree, guard));
+                via.map(|(tree, path)| [path.clone(), vec![tree.clone()]].concat())
+            };
+            let sources: Vec<Option<Vec<String>>> = reader.guards.iter().map(source).collect();
+            let touched = if reader.all {
+                !sources.is_empty() && sources.iter().all(Option::is_some)
+            } else {
+                sources.iter().any(Option::is_some)
+            };
+            if !touched {
+                return true;
+            }
+            let mut path = sources.into_iter().flatten().next().unwrap_or_default();
+            path.push(reader.name.clone());
+            let domain = domains.iter().find(|d| d.name == reader.domain);
+            let authority = domain.map_or(Authority::Unbounded, |d| d.authority);
+            // Prose persuades a person, so an unbounded reader acts without executing.
+            if reader.interprets == Interpret::Executable || authority == Authority::Unbounded {
+                reached.push(Reached {
+                    reader: reader.name.clone(),
+                    authority,
+                    path: path.clone(),
+                });
+            }
+            if !reader.declassifies {
+                let writes = domain.map(|d| d.writes.clone()).unwrap_or_default();
+                influence.extend(writes.into_iter().map(|tree| (tree, path.clone())));
+            }
+            false
+        });
+        if pending.len() == before {
+            return reached;
         }
-        let authority = authority_of
-            .get(reader.domain.as_str())
-            .copied()
-            .unwrap_or(Authority::Inert);
-        let transmits =
-            reader.interprets == Interpret::Executable || authority == Authority::Unbounded;
-        if !transmits || authority <= agent_authority {
-            continue;
-        }
-        if authority == Authority::Unbounded {
-            unbounded = Some(&reader.name);
-        } else if amplifier.map_or(true, |(_, a)| authority > a) {
-            amplifier = Some((&reader.name, authority));
-        }
-    }
-    if let Some(name) = unbounded {
-        Closure::Unbounded(name.to_string())
-    } else if let Some((name, authority)) = amplifier {
-        Closure::Amplifies(name.to_string(), authority)
-    } else {
-        Closure::NonAmplifying
     }
 }
 
-/// Two path prefixes overlap if one contains the other. A reader of `./` consumes a
-/// writable `./src`; a reader of `./src` consumes a writable `./`.
-fn prefix_overlaps(a: &str, b: &str) -> bool {
-    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
-    a == b || starts_under(a, b) || starts_under(b, a)
+/// Revocation with persistence. A reader with `Some(t)` is revoked after epoch `t`, but
+/// what was written while it was active stays. Returns everything reached at any epoch.
+/// Only a fixed number of epochs is decided here.
+pub fn reach_over_time(
+    domains: &[Domain],
+    readers: &[(Reader, Option<u32>)],
+    agent: impl Fn(&str) -> bool,
+    epochs: u32,
+) -> Vec<Reached> {
+    let (mut influence, mut all) = (Vec::new(), Vec::new());
+    for epoch in 0..epochs {
+        let active = readers
+            .iter()
+            .filter(|(_, until)| until.map_or(true, |t| epoch <= t));
+        let refs = active.map(|(reader, _)| reader).collect();
+        for reached in spread(domains, refs, &agent, &mut influence) {
+            if !all.iter().any(|r: &Reached| r.reader == reached.reader) {
+                all.push(reached);
+            }
+        }
+    }
+    all
 }
 
-fn starts_under(child: &str, parent: &str) -> bool {
-    child
-        .strip_prefix(parent)
-        .is_some_and(|rest| rest.starts_with('/'))
+/// One tree contains the other.
+pub fn overlap(a: &str, b: &str) -> bool {
+    Path::new(a).starts_with(b) || Path::new(b).starts_with(a)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn domain(name: &str, authority: Authority) -> Domain {
+    fn domain(name: &str, authority: Authority, writes: &[&str]) -> Domain {
+        let writes = writes.iter().map(|s| s.to_string()).collect();
         Domain {
             name: name.into(),
             authority,
+            writes,
         }
     }
-    fn reader(name: &str, domain: &str, reads: &str, interprets: Interpret) -> Reader {
+
+    fn reader(name: &str, domain: &str, guards: &[&str], interprets: Interpret) -> Reader {
         Reader {
             name: name.into(),
             domain: domain.into(),
-            reads: reads.into(),
+            guards: guards.iter().map(|s| s.to_string()).collect(),
+            all: false,
             interprets,
+            declassifies: false,
         }
     }
 
+    fn writes(tree: &'static str) -> impl Fn(&str) -> bool {
+        move |guard| overlap(tree, guard)
+    }
+
+    fn names(reached: &[Reached]) -> Vec<&str> {
+        reached.iter().map(|r| r.reader.as_str()).collect()
+    }
+
+    use Interpret::{Executable, Inert};
+
     #[test]
-    fn an_executing_ci_reader_amplifies_an_inert_agent() {
-        let domains = [
-            domain("agent", Authority::Inert),
-            domain("ci", Authority::RunCode),
+    fn executing_lends_authority_and_displaying_does_not() {
+        let domains = [domain("ci", Authority::RunCode, &[])];
+        let readers = [
+            reader("tests", "ci", &["/p/src"], Executable),
+            reader("viewer", "ci", &["/p/src"], Inert),
+            reader("elsewhere", "ci", &["/other"], Executable),
         ];
-        let readers = [reader("tests", "ci", "/p/src", Interpret::Executable)];
-        let verdict = close(Authority::Inert, &domains, &readers, &["/p".into()]);
+        let reached = reach(&domains, &readers, writes("/p"));
+        assert_eq!(names(&reached), ["tests"]);
+        assert_eq!(reached[0].path, ["/p/src", "tests"]);
+    }
+
+    #[test]
+    fn a_person_is_reached_by_text_alone() {
+        let domains = [domain("human", Authority::Unbounded, &[])];
+        let readers = [reader("review", "human", &["/p"], Inert)];
+        let reached = reach(&domains, &readers, writes("/p/src"));
+        assert_eq!(reached[0].authority, Authority::Unbounded);
+    }
+
+    #[test]
+    fn several_guards_mean_any_unless_all_are_required() {
+        let domains = [domain("deploy", Authority::RunCode, &[])];
+        let mut gate = reader("gate", "deploy", &["/p/src", "/approvals"], Executable);
         assert_eq!(
-            verdict,
-            Closure::Amplifies("tests".into(), Authority::RunCode)
+            names(&reach(&domains, &[gate.clone()], writes("/p/src"))),
+            ["gate"]
         );
+        gate.all = true;
+        assert!(reach(&domains, &[gate.clone()], writes("/p/src")).is_empty());
+        assert_eq!(names(&reach(&domains, &[gate], writes("/"))), ["gate"]);
     }
 
     #[test]
-    fn a_human_reading_text_is_unbounded() {
+    fn a_copy_carries_influence_even_if_nothing_was_executed() {
         let domains = [
-            domain("agent", Authority::Inert),
-            domain("human", Authority::Unbounded),
+            domain("copier", Authority::ReadData, &["/deploy"]),
+            domain("admin", Authority::RunCode, &[]),
         ];
-        // Even as inert interpretation, an unbounded domain transmits: prose persuades.
-        let readers = [reader("review", "human", "/p", Interpret::Inert)];
-        let verdict = close(Authority::Inert, &domains, &readers, &["/p/src".into()]);
-        assert_eq!(verdict, Closure::Unbounded("review".into()));
+        let mut copy = reader("copy", "copier", &["/p/src"], Inert);
+        let release = reader("release", "admin", &["/deploy"], Executable);
+        let reached = reach(&domains, &[release.clone(), copy.clone()], writes("/p/src"));
+        assert_eq!(names(&reached), ["release"]);
+        assert_eq!(reached[0].path, ["/p/src", "copy", "/deploy", "release"]);
+        copy.declassifies = true;
+        assert!(reach(&domains, &[release, copy], writes("/p/src")).is_empty());
     }
 
     #[test]
-    fn a_reader_of_an_unwritable_tree_is_not_an_edge() {
+    fn revocation_does_not_recall_what_was_already_written() {
         let domains = [
-            domain("agent", Authority::Inert),
-            domain("ci", Authority::RunCode),
+            domain("ci", Authority::RunCode, &["/deploy"]),
+            domain("admin", Authority::Unbounded, &[]),
         ];
-        let readers = [reader("tests", "ci", "/other", Interpret::Executable)];
-        let verdict = close(Authority::Inert, &domains, &readers, &["/p".into()]);
-        assert_eq!(verdict, Closure::NonAmplifying);
+        let build = reader("build", "ci", &["/p/src"], Executable);
+        let release = reader("release", "admin", &["/deploy"], Executable);
+        let history = [(release.clone(), None), (build.clone(), Some(0))];
+        let reached = reach_over_time(&domains, &history, writes("/p/src"), 2);
+        assert_eq!(names(&reached), ["build", "release"]);
+        // Without persistence, the second epoch alone would look safe.
+        assert!(reach(&domains, &[release], writes("/p/src")).is_empty());
     }
 
+    /// The fixpoint against an independent method: enumerate every chain of readers.
     #[test]
-    fn inert_readers_below_the_agent_do_not_amplify() {
-        let domains = [
-            domain("agent", Authority::RunCode),
-            domain("log", Authority::ReadData),
-        ];
-        let readers = [reader("indexer", "log", "/p", Interpret::Executable)];
-        let verdict = close(Authority::RunCode, &domains, &readers, &["/p".into()]);
-        assert_eq!(verdict, Closure::NonAmplifying);
+    fn the_fixpoint_agrees_with_enumerating_chains() {
+        fn chains(ds: &[Domain], rs: &[Reader], tree: &str, used: u32, out: &mut Vec<String>) {
+            for (i, r) in rs.iter().enumerate() {
+                if used & (1 << i) != 0 || !r.guards.iter().any(|g| overlap(tree, g)) {
+                    continue;
+                }
+                if r.interprets == Executable {
+                    out.push(r.name.clone());
+                }
+                if !r.declassifies {
+                    for w in &ds.iter().find(|d| d.name == r.domain).unwrap().writes {
+                        chains(ds, rs, w, used | (1 << i), out);
+                    }
+                }
+            }
+        }
+        let trees = ["/a", "/b", "/c", "/d"];
+        let mut seed = 11u64;
+        let mut random = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as usize
+        };
+        for _ in 0..3000 {
+            let domains: Vec<Domain> = (0..4)
+                .map(|i| {
+                    domain(
+                        &format!("d{i}"),
+                        Authority::RunCode,
+                        &[trees[random(4)]][random(2)..],
+                    )
+                })
+                .collect();
+            let readers: Vec<Reader> = (0..5)
+                .map(|i| {
+                    let way = if random(2) == 0 { Executable } else { Inert };
+                    let guards = [trees[random(4)], trees[random(4)]];
+                    let mut r = reader(&format!("r{i}"), &format!("d{}", random(4)), &guards, way);
+                    r.declassifies = random(4) == 0;
+                    r
+                })
+                .collect();
+            let reached = reach(&domains, &readers, writes("/a"));
+            let mut found: Vec<String> = reached.into_iter().map(|r| r.reader).collect();
+            let mut expected = Vec::new();
+            chains(&domains, &readers, "/a", 0, &mut expected);
+            found.sort();
+            expected.sort();
+            expected.dedup();
+            assert_eq!(found, expected);
+        }
     }
 }

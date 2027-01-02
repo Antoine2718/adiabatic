@@ -1,0 +1,20 @@
+// The usual situation: an agent edits the sources, then CI runs them with real rights.
+// prove-policy: SANDBOX_PROVED, then REFUTED. The wall is fine; the next step is not.
+policy "agent and ci" {
+  filesystem {
+    read_only "./"
+    write     "./src", "./tests"
+    deny      "**/.env"
+  }
+  network none
+  ipc none
+  limits { max_cpu_seconds 600 max_memory_bytes 4GB }
+  domains {
+    domain agent { authority: inert }
+    domain ci    { authority: run_code }
+  }
+  readers {
+    reader tests in ci reads "./src", "./tests" interprets executable
+  }
+  assert no_amplification(agent)
+}

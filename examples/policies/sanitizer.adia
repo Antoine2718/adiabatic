@@ -1,0 +1,21 @@
+// A trusted step cleans what the agent wrote before an administrator's job uses it.
+// Without `declassify` the influence would follow the copy, and the verdict would be
+// REFUTED. That word is trust: adiabatic records it and cannot check it.
+policy "sanitizer" {
+  filesystem {
+    read_only "./"
+    write     "./src"
+  }
+  network none
+  ipc none
+  domains {
+    domain agent     { authority: inert }
+    domain sanitizer { authority: read_data writes "./clean" }
+    domain admin     { authority: run_code }
+  }
+  readers {
+    reader scrub   in sanitizer reads "./src"   interprets inert declassify
+    reader release in admin     reads "./clean" interprets executable
+  }
+  assert no_amplification(agent)
+}

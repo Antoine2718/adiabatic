@@ -1,247 +1,183 @@
 # adiabatic
 
-**Can we trust a sandbox when it says no?**
+**Let an AI agent work on your code without giving it your machine, and know who runs what
+it wrote.**
 
-In thermodynamics an adiabatic wall lets no heat through. `adiabatic` asks when one can
-*prove* that a wall around an untrusted program lets nothing through — and, just as
-important, what such a proof does **not** cover. It is a research tool for AI-agent
-confinement: small proof kernel, explicit hypotheses, refutations that come with a
-witness, and claims it can actually back up.
+A sandbox answers one question: what can the agent touch *now*? It says nothing about
+*later*, when you run the tests the agent has just written, outside the sandbox, with all
+your rights. `adiabatic` handles both:
 
-The analogy has a deliberate crack in it, and the crack is the interesting part. An
-adiabatic wall blocks heat but not *work*; and information does not add up like heat. So
-`adiabatic` has grown from "prove a wall" into "prove a wall **and** bound who reads what
-crosses it." Both halves are below.
+- **the wall:** it launches the agent's program only if the sandbox is proved to hide your
+  home, network and secrets, for every path;
+- **the readers:** it traces the commands that use the agent's files, and tells you when
+  one of them gives the agent more rights than you thought.
 
-## Contents
+[Five minutes](#five-minutes) · [Reading the verdicts](#reading-the-verdicts) ·
+[Writing a policy](#writing-a-policy) · [In CI](#in-continuous-integration) ·
+[How it works](#how-it-works) · [Limits](#limits) · [Learn more](#learn-more)
 
-- [The one-minute version](#the-one-minute-version)
-- [Install](#install)
-- [Part 1 — the execution wall](#part-1--the-execution-wall)
-  - [Running untrusted code](#running-untrusted-code)
-  - [The path theorem](#the-path-theorem)
-  - [Handles that are not paths](#handles-that-are-not-paths)
-  - [check and conform](#check-and-conform)
-- [Part 2 — the reader graph](#part-2--the-reader-graph)
-  - [The counterexample that forced it](#the-counterexample-that-forced-it)
-  - [Auth\* and non-amplification](#auth-and-non-amplification)
-- [Part 3 — the `.adia` policy language](#part-3--the-adia-policy-language)
-  - [A policy](#a-policy)
-  - [Proving a policy](#proving-a-policy)
-  - [Running under a policy](#running-under-a-policy)
-  - [Policy algebra](#policy-algebra)
-- [Verdicts and exit codes](#verdicts-and-exit-codes)
-- [What it does not claim](#what-it-does-not-claim)
-- [Design and proofs](#design-and-proofs)
+## Five minutes
 
-## The one-minute version
+You need Linux, `bubblewrap`, `strace` and Rust.
 
-    adiabatic run   -- python3 script.py      # launch, only if the wall is proved
-    adiabatic prove -- bwrap ...              # decide every wall property, for all paths
-    adiabatic check -- <sandbox>              # experiment: try canary actions
-    adiabatic conform -- bwrap ...            # does the model match the kernel?
+    sudo apt install bubblewrap strace
+    cargo install --git https://github.com/Antoine2718/adiabatic
+    adiabatic doctor        # checks the machine, and says how to fix what is missing
 
-    adiabatic prove-policy strict.adia        # wall proof + downstream reader closure
-    adiabatic run-policy strict.adia -- make  # prove the policy, then run inside it
+**1. Show it how you use the code.** In your project:
 
-A refutation comes with a witness. A proof comes with its hypotheses. A human reading the
-agent's free-text output is reported as unbounded, never as "proved."
+    adiabatic learn -- make test
 
-## Install
+Your command runs as usual. `adiabatic` watches which files it uses and drafts
+`agent.adia`, a short policy that you can read and edit. By default the draft lets the
+agent change the whole project; `learn --agent-writes ./src -- make test` restricts it.
 
-    cargo install --path .
+**2. Ask what is safe.**
 
-Linux with `bubblewrap` (`bwrap`) is needed for `prove`, `conform`, `run` and the policy
-commands. `check` works with any wrapper. Run as a normal user: as real root the program
-keeps root's uid and can read root-owned files such as `/etc/shadow` by owner permission,
-which no capability drop prevents — `run` refuses unless you pass `--allow-root` (meant for
-rootless, uid-mapped containers).
+    $ adiabatic prove-policy agent.adia
+    SANDBOX_PROVED    13 properties, for every path
+    REFUTED           agent -> ./ -> make, with run_code authority
+    note              1 file(s) match a deny pattern and are hidden
+    next              run `make` inside `adiabatic run-policy`, then give its domain `authority: inert`
 
-## Part 1 — the execution wall
+The wall is fine. The problem is the next step: `make` runs the agent's files with your
+rights.
 
-### Running untrusted code
+**3. Run the agent's program behind the wall.**
 
-    cd your-project
-    adiabatic run -- python3 generated_script.py
+    adiabatic run-policy agent.adia -- python3 generated.py
 
-This builds a default-deny `bwrap` sandbox, proves every wall property of it, and only
-then launches. The program sees the project, the system directories, and a private
-`/tmp`, `/proc` and `/dev`. It does not see your home, the network, host sockets, System V
-shared memory, the session keyring, your environment, or any inherited file descriptor; it
-holds no capabilities; `/proc/sys`, `.git/hooks` and `.git/config` are read-only. If one
-property cannot be proved, nothing starts.
+**4. Close the gap, and check that it is closed.** Run the tests behind the same wall, and
+say so in the policy (`authority: inert`). Then compare the claim with reality:
 
-### The path theorem
+    $ adiabatic observe agent.adia -- make test
+    DIVERGES
+      [reader-graph] domain `make_rights` is declared inert, but make uses as code ./Makefile
+      outside any sandbox, with your full rights
 
-A `bwrap` filesystem is a finite list of mounts, and the access of a path is decided by
-the **last** mount that is a prefix of it. So a statement about *infinitely many paths*
-reduces to *finitely many representatives* — the mounts, the roots and the exceptions.
-That reduction is what makes "nothing outside the project is writable" a decidable
-property rather than an untestable hope. The proof, its hypotheses, and the brute-force
-cross-check are in [docs/theory.md](docs/theory.md), §5. The mount model is differentially
-tested against the real kernel on random layouts: `cargo run --release --example falsify`
-(9,000 layouts, 108,000 observations, no disagreement on this machine).
+    $ adiabatic observe agent.adia -- adiabatic run-policy agent.adia -- make test
+    CONFORMS
 
-### Handles that are not paths
+Same policy, two habits: only one matches what was declared.
 
-The theorem is about paths. A resource also has handles with no path at all, and mounts
-are blind to every one of them. `adiabatic` closes the ones it knows; the list is from
-enumeration, not a completeness proof (theory §9). `python3 examples/handles.py
-target/release/adiabatic` runs each attack with a control:
+## Reading the verdicts
 
-| Handle | Mounts only | Closed in `run` by |
+| You see | It means | Exit |
 |---|---|---|
-| inherited file descriptor | leaks | close-on-exec above stdio |
-| System V shared memory | leaks (read and write) | `--unshare-ipc` |
-| session keyring | leaks | a fresh anonymous keyring |
-| abstract socket | leaks | `--unshare-net` |
-| kernel settings, root caller | writable | read-only `/proc/sys` |
+| `SANDBOX_PROVED` | the program cannot reach outside the wall, in the model | |
+| `READERS_CLOSED` | no declared reader gives the agent more rights | 0 |
+| `REFUTED` | something is false; the path or chain is printed | 1 |
+| `READER_AMPLIFIES` | same, but the policy does not assert `no_amplification(agent)` | 0 |
+| `READERS_UNKNOWN` | the policy does not say who uses a directory | 2 |
+| `READER_UNBOUNDED` | a person reads freely: no proof covers that | 2 |
+| `CONFORMS` / `DIVERGES` | this run agrees with the policy, or contradicts it | 0 / 1 |
+| `NO_CONCLUSION` | it could not decide, and says why | 2 |
 
-### check and conform
+`run` and `run-policy` return the exit code of your program.
 
-`check` does not trust the model: it runs canary probes (a planted secret, a write outside
-the project, loopback, a Unix socket, …) and reports what actually happened. `conform`
-runs the model's prediction and the probe side by side; a disagreement refutes the model
-or reveals a sandbox defect. `check` also drives CI via `--json`, `--markdown`, `--sarif`,
-a `--baseline` for regressions, and `--trials n` to bound an intermittent leak
-(`1 − 0.05^{1/n}`, so 59 clean runs put it under 5 %).
+**`CONFORMS` is not a proof.** One run can show that a declaration is wrong. It cannot show
+that nobody else reads the files.
 
-## Part 2 — the reader graph
-
-### The counterexample that forced it
-
-A proved wall is not enough. Consider an agent asked to write tests. It writes an
-innocent-looking `test_app.py` whose body reads a key **only if** it is present — which it
-never is inside the sandbox. In the agent's own `run`, 11 wall properties are `PROVED`,
-every `conform` probe agrees, and nothing leaks. Then a human or CI runs those same tests
-*outside* the sandbox, where the key exists, and it is copied out.
-
-No hypothesis was false. `prove` and `conform` are functions of the **wall**; the harm is
-a function of the wall, the agent **and the later reader**. They answer identically for an
-honest and a malicious agent, and a fully verified kernel would change nothing. So the unit
-of analysis is the pair (wall, reader graph).
-
-### Auth\* and non-amplification
-
-Model the downstream as a graph. Each domain (agent, CI, a maintainer) has an authority in
-a total order `inert < read_data < run_code < unbounded`. There is an edge agent → reader
-when the reader consumes a tree the agent can write and either executes it or is itself
-unbounded — because free text is a program for a person. `Auth*(agent)` is the join of the
-authorities reachable from the agent, and
-
-> **non-amplification:**  `Auth*(agent) = Auth(agent)`.
-
-The agent is `inert` outside its wall, so any reachable executing or unbounded reader
-breaks it. This is a finite reachability check — decidable in linear time. What stays
-undecidable is judging an artifact benign (Rice), which `adiabatic` never attempts: it
-bounds the reader's authority instead of guessing the content's intent.
-
-## Part 3 — the `.adia` policy language
-
-`.adia` is declarative and deliberately **not** Turing-complete: no loops, no variables,
-no expressions. Turing completeness would make `prove` undecidable (Rice). With
-declarations only, compile, prove, refine and diff stay finite. Full grammar and semantics
-in [docs/adr-0001-adia.md](docs/adr-0001-adia.md).
-
-### A policy
+## Writing a policy
 
 ```
-policy "strict-coding-agent" {
+policy "agent and ci" {
   filesystem {
-    read_only  "/usr", "/etc"
-    cow_write  "./src", "./tests"
-    deny       "**/.env"
+    read_only "./"                     // the agent sees the project
+    write     "./src", "./tests"       // and changes only this, for real
+    deny      "**/.env"                // never these, wherever they are
   }
   network none
-  ipc     none
-  limits { max_cpu_seconds 60  max_memory_bytes 2GB }
+  limits { max_cpu_seconds 600 max_memory_bytes 4GB }   // for each process
   domains {
     domain agent { authority: inert }
     domain ci    { authority: run_code }
   }
   readers {
-    reader tests in ci reads "./src" interprets executable
+    reader tests in ci reads "./src", "./tests" interprets executable
   }
   assert no_amplification(agent)
 }
 ```
 
-`adiabatic compile` turns it into a `bwrap` command line (the hardening tail is always
-added):
+- Anything you do not list is hidden. The most specific rule wins, in any order.
+- **A word that cannot be enforced is an error**, with its line number. None is ignored.
+- `authority` is what a reader can do: `inert` (nothing more than the agent), `read_data`,
+  `run_code`, `unbounded` (a person).
+- `reads "a", "b"` means any of them. `reads_all "a", "b"` means all are required, for a
+  two-person rule.
+- `writes "./dist"` in a domain says where a reader puts its results: influence goes on.
+- `unread "./tmp"` claims that nobody uses a directory. `observe` can refute it.
+- `env PATH "~/.cargo/bin:/usr/bin"` sets a variable inside. Yours are never passed on.
+- `.git` and the policy file are always read-only for the agent.
 
-    bwrap --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin ... \
-      --proc /proc --ro-bind /proc/sys /proc/sys --dev /dev --tmpfs /tmp \
-      --bind .../src .../src --bind .../tests .../tests \
-      --unshare-pid --unshare-user --cap-drop ALL --unshare-net --unshare-ipc \
-      --die-with-parent --new-session --clearenv
+Five commented examples are in [`examples/policies`](examples/policies).
 
-### Proving a policy
+## In continuous integration
 
-`adiabatic prove-policy` proves the wall and then closes the reader graph. The policy above
-declares CI as an executing reader **and** asserts non-amplification, so it is refuted —
-the very leak the counterexample used is now caught:
+`policy-gate` fails when a pull request lets the agent do more, **or promises less**:
 
-    SANDBOX_PROVED   every wall property holds
-    REFUTED          reader `tests` runs the agent's output with run_code authority
+    $ adiabatic policy-gate main.adia agent.adia
+    GATE FAILED  agent.adia needs a human decision:
+      deny "**/.env" removed
+      reader t is no longer declared
+      assert no_amplification(agent) removed
 
-Change the reader to a display-only viewer and it closes (exit 0):
+A typical job:
 
-    SANDBOX_PROVED   every wall property holds
-    READERS_CLOSED   no reader exceeds the agent's authority
+    - run: git show origin/main:agent.adia > /tmp/main.adia
+    - run: adiabatic policy-gate /tmp/main.adia agent.adia
+    - run: adiabatic prove-policy agent.adia
+    - run: adiabatic observe agent.adia --json observed.json -- adiabatic run-policy agent.adia -- make test
 
-Make the reader a human reading prose and it is honestly unclosable (exit 2), never a
-global proof:
+On Ubuntu runners, `bwrap` first needs
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 
-    SANDBOX_PROVED   every wall property holds
-    READER_UNBOUNDED reader `review` is an unbounded interpreter; safety cannot be closed
+## How it works
 
-### Running under a policy
+**The wall.** A policy compiles to a `bwrap` command. In it, the last mount above a path
+decides the access. So a statement about infinitely many paths reduces to finitely many
+representatives, which are all checked. The compiler is not trusted: the proof is made on
+the command it produced, and that same command is launched. Descriptors, shared memory,
+keyrings and kernel settings have no path, and are closed separately.
 
-`adiabatic run-policy POLICY -- PROGRAM` proves the wall, prints the reader verdict, and —
-if the wall holds — launches the program inside the compiled sandbox with the policy's
-resource limits. `max_cpu_seconds` and `max_memory_bytes` are enforced per process with
-`setrlimit`: an infinite loop is killed at the CPU bound, an over-large allocation fails at
-the memory bound.
+**The readers.** The agent's influence starts from what it writes, and spreads to whatever
+a reader writes after reading it. The set of reached readers is a least fixpoint on a
+finite graph. The agent gains nothing if none of them has more authority than it has.
+Whether a given file is *harmless* is undecidable, so `adiabatic` bounds the rights of
+whoever runs it instead.
 
-### Policy algebra
+**The sensor.** `observe` runs your command under `strace`, which needs no privilege. It
+sees every child process, including files that were looked for and missing, since the agent
+could create them. It makes commands slower: 0.42 s became 1.18 s on one build.
 
-Because the language is restricted, two policies can be compared. `policy-implies A B`
-answers "does A grant no more than B?" — a preorder that blocks a pull request from
-silently widening a sandbox. `policy-diff A B` renders what changed: added or removed
-writable and readable trees, network or IPC reach, and any change in top reader authority.
+**Testing the tool itself.** Random mount layouts against the real kernel
+(108,000 observations, no disagreement), random known accesses against the sensor (3,389,
+none missed), and attacks through resources that have no path:
 
-## Verdicts and exit codes
+    cargo run --release --example falsify
+    python3 examples/falsify_sensor.py target/release/adiabatic
+    python3 examples/handles.py target/release/adiabatic
 
-| Verdict | Meaning | exit |
-|---|---|---|
-| `SANDBOX_PROVED` + `READERS_CLOSED` | wall holds, no reader outranks the agent | 0 |
-| `REFUTED` | a wall property, or an asserted non-amplification, fails — with a witness | 1 |
-| `READER_UNBOUNDED` | wall holds, but an unbounded reader makes safety unclosable | 2 |
-| `NO_CONCLUSION` | outside the model (unknown flag, uncompilable construct) | 2 |
+## Limits
 
-For `check`: 0 all expectations met, 1 violation or regression, 2 inconclusive, 130
-interrupted.
+- The proof is about a model. A flaw in the kernel or in `bwrap` defeats it.
+- The agent's writes reach your real files at once: commit first, and review the diff.
+- `observe` does not follow daemons such as Docker, and does not see people or editors.
+- It does not read, evaluate or trust the model's intentions.
+- Linux only. The GitHub workflows, the musl build and the macOS build of `check` have not
+  been run yet.
 
-## What it does not claim
+The full list is in [docs/blind-spots.md](docs/blind-spots.md).
 
-- `PROVED` is about the model, not the kernel. A kernel bug defeats it.
-- The path theorem covers paths. Other handles are closed by enumeration, not proved
-  complete ([docs/theory.md](docs/theory.md) §9).
-- The reader graph is **declared**, not observed: if a real downstream process opens the
-  agent's files and is not in the policy, the model is silently wrong. Observing readers is
-  designed, not built ([docs/blind-spots.md](docs/blind-spots.md)).
-- No output-capacity bound, no conjunctive delegation, no revocation yet.
-- It does not train, evaluate or interpret models, and says nothing about an agent's
-  intentions. The mathematics is elementary; the value is in what it refuses to claim.
+## Learn more
 
-## Design and proofs
+- [The language](docs/adr-0001-adia.md), [the reader graph](docs/adr-0002-reader-theory.md),
+  [the sensor](docs/adr-0003-observation.md)
+- [Theory and proofs](docs/theory.md), [open problems](docs/research.md)
+- Without a policy: `adiabatic run`, `prove`, `conform` and `check` test any sandbox
+  command. See `adiabatic --help`.
+- [Contributing](CONTRIBUTING.md), [security](SECURITY.md), [roadmap](ROADMAP.md)
 
-- [docs/adr-0001-adia.md](docs/adr-0001-adia.md) — grammar, semantics, verdict matrix,
-  modules, built-vs-designed.
-- [docs/theory.md](docs/theory.md) — the path theorem and the handle taxonomy, with proofs.
-- [docs/blind-spots.md](docs/blind-spots.md) — every residual gap, by layer.
-- [docs/research.md](docs/research.md) — open problems.
-
-See also [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md),
-[ROADMAP.md](ROADMAP.md). Counterexamples — to the mount model or to a reader graph — are
-the most valuable contribution.
+The most useful contribution is a counterexample: a path the wall lets through, or a file
+the sensor misses.

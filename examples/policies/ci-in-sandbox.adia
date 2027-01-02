@@ -1,0 +1,19 @@
+// The fix: CI runs the tests with `adiabatic run-policy`, so they get no more rights than
+// the agent had. prove-policy: READERS_CLOSED. `observe` checks that CI really does it.
+policy "ci in sandbox" {
+  filesystem {
+    read_only "./"
+    write     "./src", "./tests"
+    deny      "**/.env"
+  }
+  network none
+  ipc none
+  domains {
+    domain agent    { authority: inert }
+    domain boxed_ci { authority: inert }
+  }
+  readers {
+    reader tests in boxed_ci reads "./src", "./tests" interprets executable
+  }
+  assert no_amplification(agent)
+}

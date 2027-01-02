@@ -1,4 +1,4 @@
-# Demo image. bwrap inside Docker needs relaxed security options (see README). Untested.
+# Demo image. bwrap inside Docker needs relaxed security options on the host. Untested.
 FROM rust:1-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap
 WORKDIR /src

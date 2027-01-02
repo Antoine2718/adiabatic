@@ -1,193 +1,275 @@
-//! Combining the two proofs: the execution wall and the reader closure.
+//! The two verdicts on a policy: the wall, and whoever reads what crosses it.
 //!
-//! A global `PROVED` is dishonest whenever a reachable reader is an unbounded
-//! interpreter (a human reading free text). So the verdict has two axes, reported
-//! separately, and the combined exit code never hides an unbounded reader behind a
-//! proved wall.
+//! They are never merged into one word. A proved wall with a reader nobody declared, or
+//! with a person reading free text, is not a proof of safety, and the exit code says so.
 
-use crate::lang::{self, Policy};
-use crate::model;
-use crate::readers::{self, Authority, Closure};
-use std::path::PathBuf;
+use crate::lang::{self, Assertion, Compiled, Policy};
+use crate::model::{self, Access, Model};
+use crate::readers::{self, Authority, Reached};
+use std::path::Path;
 
-pub enum Sandbox {
-    Proved,
+pub enum Wall {
+    /// Number of properties proved.
+    Proved(usize),
     Refuted(String, String),
     NoConclusion(String),
 }
 
 pub struct Report {
-    pub sandbox: Sandbox,
-    pub readers: Option<Closure>,
+    pub wall: Wall,
+    /// Readers whose authority exceeds the agent's.
+    pub reached: Vec<Reached>,
+    /// Trees the agent writes and about which the policy says nothing.
+    pub uncovered: Vec<String>,
+    /// `assert no_amplification(agent)` is present.
+    pub strict: bool,
     pub notes: Vec<String>,
-    /// Set when the policy asserts `no_amplification`: then an amplifying reader is a
-    /// refutation, not merely a note.
-    pub amplification_asserted: bool,
+    compiled: Option<Compiled>,
 }
 
 impl Report {
-    /// 0: wall proved and readers closed. 1: a wall property or an asserted
-    /// non-amplification is refuted, with a witness. 2: no conclusion, or an
-    /// unbounded reader (proved wall, but safety cannot be closed).
+    /// 0: wall proved and readers closed. 1: something is refuted, with a witness.
+    /// 2: no conclusion, which includes an unbounded or an undeclared reader.
     pub fn exit_code(&self) -> u8 {
-        match (&self.sandbox, &self.readers) {
-            (Sandbox::Refuted(..), _) => 1,
-            (Sandbox::NoConclusion(_), _) => 2,
-            (Sandbox::Proved, Some(Closure::Amplifies(..))) if self.amplification_asserted => 1,
-            (Sandbox::Proved, Some(Closure::Unbounded(_))) => 2,
-            (Sandbox::Proved, _) => 0,
+        let amplified = self
+            .reached
+            .iter()
+            .any(|r| r.authority < Authority::Unbounded);
+        match &self.wall {
+            Wall::Refuted(..) => 1,
+            Wall::NoConclusion(_) => 2,
+            Wall::Proved(_) if self.strict && amplified => 1,
+            Wall::Proved(_)
+                if self
+                    .reached
+                    .iter()
+                    .any(|r| r.authority == Authority::Unbounded) =>
+            {
+                2
+            }
+            Wall::Proved(_) if !self.uncovered.is_empty() => 2,
+            Wall::Proved(_) => 0,
         }
     }
 }
 
-/// Proves a policy: compiles it, checks the wall, then closes the reader graph.
-pub fn prove_policy(policy: &Policy) -> Report {
-    let (_, project) = match model::places() {
-        Ok(pair) => pair,
+pub fn prove_policy(policy: &Policy, project: &Path) -> Report {
+    let mut report = Report {
+        wall: Wall::Proved(0),
+        reached: Vec::new(),
+        uncovered: Vec::new(),
+        strict: policy.asserts.contains(&Assertion::NoAmplification),
+        notes: Vec::new(),
+        compiled: None,
+    };
+    let compiled = match lang::compile(policy, project) {
+        Ok(compiled) => compiled,
         Err(e) => {
-            return Report {
-                sandbox: Sandbox::NoConclusion(e),
-                readers: None,
-                notes: Vec::new(),
-                amplification_asserted: false,
-            }
+            report.wall = Wall::NoConclusion(e);
+            return report;
         }
     };
-    let amplification_asserted = policy
-        .asserts
-        .iter()
-        .any(|a| matches!(a, lang::Assertion::NoAmplification(_)));
+    report.wall = prove_wall(policy, project, &compiled).unwrap_or_else(Wall::NoConclusion);
 
-    let compiled = match lang::compile(policy, &project) {
-        Ok(c) => c,
+    let full = |list: &[String]| list.iter().map(|p| lang::expand(p, project)).collect();
+    let (mut domains, mut declared) = (policy.domains.clone(), policy.readers.clone());
+    domains.iter_mut().for_each(|d| d.writes = full(&d.writes));
+    declared.iter_mut().for_each(|r| r.guards = full(&r.guards));
+    let surface = match lang::surface(policy, project) {
+        Ok(surface) => surface,
         Err(e) => {
-            return Report {
-                sandbox: Sandbox::NoConclusion(e),
-                readers: None,
-                notes: Vec::new(),
-                amplification_asserted,
-            }
+            report.wall = Wall::NoConclusion(e);
+            return report;
         }
     };
+    report.reached = readers::reach(&domains, &declared, |guard| surface.touches(guard));
+    report.reached.retain(|r| r.authority > Authority::Inert);
 
-    // Read-only rules become extra readable trees; cow_write rules, extra writable ones.
-    let read_only: Vec<PathBuf> = compiled
-        .argv
-        .windows(3)
-        .filter(|w| w[0] == "--ro-bind" && w[1] == w[2] && !is_system(&w[1]))
-        .map(|w| PathBuf::from(&w[1]))
-        .collect();
-    let extra_writable: Vec<PathBuf> = compiled
-        .writable
+    let unread: Vec<String> = full(&policy.unread);
+    let known: Vec<&String> = declared
         .iter()
-        .skip(1)
-        .map(PathBuf::from)
+        .flat_map(|r| &r.guards)
+        .chain(&unread)
         .collect();
-    let read_only_refs: Vec<&str> = read_only.iter().filter_map(|p| p.to_str()).collect();
+    let orphan = |w: &&String| !known.iter().any(|k| lang::under(w, k));
+    report.uncovered = compiled.writable.iter().filter(orphan).cloned().collect();
 
-    let command: Vec<&str> = compiled.argv.iter().map(String::as_str).collect();
-    let sandbox = match model::wall_findings(&command, &extra_writable, &read_only_refs) {
-        Ok(findings) => match findings.into_iter().find_map(|(p, w)| Some((p, w?))) {
-            Some((property, why)) => Sandbox::Refuted(property.to_string(), why),
-            None => Sandbox::Proved,
-        },
-        Err(e) => Sandbox::NoConclusion(e),
-    };
-
-    // Resolve reader paths the same way the mounts were, so prefixes line up with the
-    // absolute `writable` set. The agent's own authority is inert outside its wall.
-    let readers_resolved: Vec<readers::Reader> = policy
-        .readers
-        .iter()
-        .map(|r| readers::Reader {
-            name: r.name.clone(),
-            domain: r.domain.clone(),
-            reads: lang::expand(&r.reads, &project),
-            interprets: r.interprets,
-        })
-        .collect();
-    let closure = readers::close(
-        Authority::Inert,
-        &policy.domains,
-        &readers_resolved,
-        &compiled.writable,
-    );
-    Report {
-        sandbox,
-        readers: Some(closure),
-        notes: compiled.notes,
-        amplification_asserted,
+    report.notes.extend(compiled.notes.iter().cloned());
+    if policy.network {
+        report
+            .notes
+            .push("network full: what the program can read, it can send".into());
     }
+    if policy.host_ipc {
+        report
+            .notes
+            .push("ipc host: shared memory is common with the host".into());
+    }
+    if !policy.channels.is_empty() {
+        let bits = crate::capacity::min_cut_bits(&policy.channels, "agent", "world");
+        report.notes.push(format!(
+            "declared channels let at most {bits} bits out (min-cut agent -> world); nothing \
+             enforces the declared capacities"
+        ));
+    }
+    report.compiled = Some(compiled);
+    report
 }
 
-/// Proves a policy and, only if the wall holds, launches the program inside it with the
-/// policy's resource limits. The reader verdict is advisory here: it is printed, but an
-/// amplifying or unbounded reader does not stop a confined *execution* — it warns about
-/// what happens to the output afterwards.
-pub fn run_policy(policy: &Policy, program: &[&str]) -> Result<u8, String> {
-    let report = prove_policy(policy);
-    eprint!("{}", render(&report));
-    match &report.sandbox {
-        Sandbox::Refuted(property, why) => {
-            return Err(format!("refusing to launch, {property} is refuted: {why}"))
-        }
-        Sandbox::NoConclusion(why) => return Err(why.clone()),
-        Sandbox::Proved => {}
-    }
-    let (_, project) = model::places()?;
-    let compiled = lang::compile(policy, &project)?;
+/// Proves the policy on the compiled command, so the compiler need not be trusted.
+fn prove_wall(policy: &Policy, project: &Path, compiled: &Compiled) -> Result<Wall, String> {
     let command: Vec<&str> = compiled.argv.iter().map(String::as_str).collect();
+    let writable: Vec<&Path> = compiled.writable.iter().map(Path::new).collect();
+    let allowed: Vec<&str> = compiled.readable.iter().map(String::as_str).collect();
+    let mut findings: Vec<(String, Option<String>)> =
+        model::wall_findings(&command, Some(&writable), &allowed)?
+            .into_iter()
+            .filter(|(name, _)| match *name {
+                "host-network-unreachable" => !policy.network,
+                "host-ipc-unreachable" => !policy.host_ipc,
+                _ => true,
+            })
+            .map(|(name, witness)| (name.to_string(), witness))
+            .collect();
+    let model = Model::parse(&command)?;
+    let short = |w: std::path::PathBuf| lang::shorten(&w.to_string_lossy(), project);
+    for (path, reopened) in &compiled.denied {
+        let except: Vec<&Path> = reopened.iter().map(Path::new).collect();
+        let witness = model.counterexample(Path::new(path), &except, |a| a == Access::Hidden);
+        findings.push((
+            format!("deny {}", lang::shorten(path, project)),
+            witness.map(short),
+        ));
+    }
+    for path in &compiled.readable {
+        let except: Vec<&Path> = writable
+            .iter()
+            .copied()
+            .filter(|w| w.starts_with(path))
+            .collect();
+        let sealed = |a| a != Access::ReadWrite;
+        let witness = model.counterexample(Path::new(path), &except, sealed);
+        findings.push((
+            format!("read_only {}", lang::shorten(path, project)),
+            witness.map(short),
+        ));
+    }
+    for assertion in &policy.asserts {
+        match assertion {
+            Assertion::ReadOnly(path) => {
+                let root = lang::expand(path, project);
+                let sealed = |a| a != Access::ReadWrite;
+                let witness = model.counterexample(Path::new(&root), &[], sealed);
+                findings.push((format!("assert read_only(\"{path}\")"), witness.map(short)));
+            }
+            // `write-confinement` above is this property; the other one is about readers.
+            Assertion::NoEscape | Assertion::NoAmplification => {}
+        }
+    }
+    let count = findings.len();
+    let refuted = findings
+        .into_iter()
+        .find_map(|(name, witness)| Some((name, witness?)));
+    Ok(refuted.map_or(Wall::Proved(count), |(name, why)| Wall::Refuted(name, why)))
+}
+
+/// Proves the wall, then launches exactly the command that was proved. The verdict on
+/// readers is printed but does not stop a confined execution: it is about afterwards.
+pub fn run_policy(
+    policy: &Policy,
+    project: &Path,
+    program: &[&str],
+    allow_root: bool,
+) -> Result<u8, String> {
+    model::refuse_root(allow_root)?;
+    let report = prove_policy(policy, project);
+    let compiled = match (&report.wall, &report.compiled) {
+        (Wall::Proved(_), Some(compiled)) => compiled,
+        (Wall::Refuted(name, why), _) => {
+            return Err(format!("not launched, {name} is refuted: {why}"))
+        }
+        (Wall::NoConclusion(why), _) => return Err(format!("not launched: {why}")),
+        _ => return Err("not launched".into()),
+    };
+    if report.exit_code() != 0 {
+        eprintln!("adiabatic: wall proved; readers are not closed (see `adiabatic prove-policy`)");
+    }
+    let command: Vec<&str> = compiled.argv.iter().map(String::as_str).collect();
+    let writable: Vec<&Path> = compiled.writable.iter().map(Path::new).collect();
     let limits = model::Limits {
         cpu_seconds: policy.max_cpu_seconds,
         memory_bytes: policy.max_memory_bytes,
     };
-    model::launch(&command, program, limits)
+    model::launch(&command, program, limits, &writable)
 }
 
-fn is_system(path: &str) -> bool {
-    matches!(
-        path,
-        "/usr" | "/etc" | "/bin" | "/sbin" | "/lib" | "/lib64" | "/proc/sys"
-    )
-}
-
-/// Renders the report for the terminal.
-pub fn render(report: &Report) -> String {
+/// The report for a terminal, ending with what to do next.
+pub fn render(report: &Report, project: &Path) -> String {
+    let short = |path: &str| {
+        if path.starts_with('/') {
+            lang::shorten(path, project)
+        } else {
+            path.to_string()
+        }
+    };
     let mut out = String::new();
-    match &report.sandbox {
-        Sandbox::Proved => out.push_str("SANDBOX_PROVED   every wall property holds\n"),
-        Sandbox::Refuted(property, why) => {
-            out.push_str(&format!("REFUTED          {property}: {why}\n"));
+    let mut next = Vec::new();
+    let mut line = |label: &str, text: String| out += &format!("{label:<18}{text}\n");
+    match &report.wall {
+        Wall::Proved(n) => line("SANDBOX_PROVED", format!("{n} properties, for every path")),
+        Wall::Refuted(name, why) => {
+            line("REFUTED", format!("{name}: {}", short(why)));
+            next.push("tighten the rule that exposes this path, then prove again".to_string());
         }
-        Sandbox::NoConclusion(why) => out.push_str(&format!("NO_CONCLUSION    {why}\n")),
+        Wall::NoConclusion(why) => line("NO_CONCLUSION", why.clone()),
     }
-    if let Some(closure) = &report.readers {
-        match closure {
-            Closure::NonAmplifying => {
-                out.push_str("READERS_CLOSED   no reader exceeds the agent's authority\n");
-            }
-            Closure::Amplifies(reader, authority) => {
-                let verb = if report.amplification_asserted {
-                    "REFUTED"
-                } else {
-                    "READER_AMPLIFIES"
-                };
-                out.push_str(&format!(
-                    "{verb}          reader `{reader}` runs the agent's output with {authority} authority\n"
-                ));
-            }
-            Closure::Unbounded(reader) => {
-                out.push_str(&format!(
-                    "READER_UNBOUNDED reader `{reader}` is an unbounded interpreter; safety cannot be closed\n"
-                ));
-            }
+    for reached in &report.reached {
+        let path: Vec<String> = reached.path.iter().map(|p| short(p)).collect();
+        let chain = format!("agent -> {}", path.join(" -> "));
+        if reached.authority == Authority::Unbounded {
+            line(
+                "READER_UNBOUNDED",
+                format!("{chain}: no proof covers a person reading freely"),
+            );
+            next.push(format!(
+                "`{}` must decide alone: limit what it can trigger, not what it reads",
+                reached.reader
+            ));
+        } else {
+            let label = if report.strict {
+                "REFUTED"
+            } else {
+                "READER_AMPLIFIES"
+            };
+            line(
+                label,
+                format!("{chain}, with {} authority", reached.authority),
+            );
+            next.push(format!(
+                "run `{}` inside `adiabatic run-policy`, then give its domain `authority: inert`",
+                reached.reader
+            ));
         }
+    }
+    for tree in &report.uncovered {
+        line(
+            "READERS_UNKNOWN",
+            format!("nothing says who reads {}", short(tree)),
+        );
+        next.push("find out: adiabatic learn -- <the command that uses it, e.g. make test>".into());
+    }
+    if report.reached.is_empty() && report.uncovered.is_empty() && report.compiled.is_some() {
+        line(
+            "READERS_CLOSED",
+            "as declared; `adiabatic observe` checks the declaration".into(),
+        );
     }
     for note in &report.notes {
-        out.push_str(&format!("note: {note}\n"));
+        line("note", note.clone());
     }
-    out.push_str(
-        "Relative to the model, its hypotheses (docs/theory.md) and the declared readers.\n",
-    );
-    out
+    next.dedup();
+    for step in next {
+        line("next", step);
+    }
+    out + "Relative to the model and its hypotheses: docs/theory.md\n"
 }

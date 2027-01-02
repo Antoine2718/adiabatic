@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.16.0]
+**Policies written for 0.14 or 0.15 must be reviewed: several words had no effect.**
+- Fixed, security: `deny` patterns were never applied, `assert` was ignored except `no_amplification`, `max_output_bytes` and `max_pids` were not enforced, and `cow_write` wrote to the real files. Each word is now enforced or refused.
+- Fixed, security: `policy-gate` accepted a policy that dropped its denies, readers or assertions.
+- Fixed, security: `reads "a", "b"` required both, which hid real edges. It now means any; `reads_all` means all.
+- Fixed, security: `run-policy` accepted root. All of `.git` is now read-only, not only hooks and config.
+- Fixed: a reader that only copies the agent's output carries its influence further.
+- A policy that says nothing about who reads a tree no longer counts as closed.
+- New: `observe` traces a real command and compares it with the declared readers.
+- New: `learn` drafts a policy from a real command; `doctor` says what the machine lacks.
+- New: `unread`, `env`, line numbers in errors, a next step under each verdict.
+- `policy-implies` is replaced by `policy-gate`; `policy-merge` prints a policy.
+- `examples/falsify_sensor.py`: random known accesses against the sensor.
+
+## [0.15.0]
+- Reader graph is now a least fixpoint: control chains through domain `writes` targets.
+- Conjunctive delegation (`reads "a", "b"`): a two-person rule does not amplify the agent.
+- Declassification gates (`declassify`): a sanitiser fires without extending the chain.
+- Revocation with temporal persistence (`close_temporal`): a revoked right does not un-leak.
+- Output-capacity bound by min-cut (`channels` block), with the non-additivity caveat.
+- `merge` (the meet), `policy-merge` and `policy-gate` (a CI gate with a replayable witness).
+- Divergence taxonomy (`attest`): charge a proof-reality gap to compiler, kernel, undeclared reader or blind probe.
+- docs/adr-0002-reader-theory.md.
+
 ## [0.14.0]
 - The `.adia` policy language: declarative, non-Turing-complete (lexer, parser, type-check).
 - `compile`, `prove-policy`, `run-policy`, `policy-diff`, `policy-implies`.

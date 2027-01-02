@@ -9,6 +9,7 @@ This follows the AI Control stance (Greenblatt et al., 2023, arXiv:2312.06942): 
 | Formal verification | decision procedure for a `bwrap` fragment, conformance testing | symlinks, relocating binds, Landlock, Seatbelt; a machine-checked proof (Lean) | verifying the kernel |
 | Supervising stronger agents | external oracles that do not trust the agent | certificates a third party can check | zero-knowledge proofs (they certify a computation, not an intention) |
 | Mechanistic estimation | none | none | yes |
+| Who uses the agent's output | reader graph, observed on real commands (`observe`) | coverage: how many runs, chosen how, before silence means something? | people and editors |
 | Games and multi-agent risk | none | adaptive choice of probes | collusion |
 
 ## Limits of the wider programme

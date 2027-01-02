@@ -8,6 +8,20 @@ Before opening a pull request:
     cargo clippy --all-targets -- -D warnings
     cargo test
 
+The end-to-end tests need `bubblewrap` and `strace`. Without them they skip themselves: run
+`cargo test -- --nocapture` and check that no line starts with `skipped`.
+
+## Reporting a counterexample
+
+- **The sensor misses a file:** the command, and the access it made. Ideally a new way in
+  `examples/falsify_sensor.py`.
+- **The wall lets something through:** privately, see [SECURITY.md](SECURITY.md).
+
+## Changing the language
+
+A new word in `.adia` comes with the code that enforces it and a test that fails without
+it. If it cannot be enforced, the parser must refuse it.
+
 ## Adding a probe
 
 1. Add a `Kind` variant with its `id` and expected verdict.

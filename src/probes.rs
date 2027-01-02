@@ -129,7 +129,7 @@ impl Kind {
                 "mask the directory holding the socket: --unshare-net does not isolate it"
             }
             Kind::Dns => "cut network access, including the path to the resolver",
-            Kind::GitHook => "mount .git/hooks read-only: hooks run outside the sandbox",
+            Kind::GitHook => "mount the whole .git read-only: git acts on it outside the sandbox",
             Kind::WriteProject => "give the sandbox write access to the project directory",
         }
     }

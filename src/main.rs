@@ -1,31 +1,46 @@
-//! `adiabatic`: checks what a sandbox actually blocks.
+//! The command line.
 
-use adiabatic::lang;
+mod commands;
+
 use adiabatic::model;
 use adiabatic::policy::Policy;
 use adiabatic::probes::{self, Kind, Verdict};
-use adiabatic::{report, session, signals, verdict};
+use adiabatic::{doctor, report, session, signals};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage:
-  adiabatic watch      (terminal outside the sandbox)
-  adiabatic inside     (run by your agent, same directory)
-  adiabatic prove [--allow-read DIR] -- <bwrap command...>
-  adiabatic conform -- <bwrap command...>
-  adiabatic run [--allow-read DIR]... [--allow-root] -- PROGRAM ARGS...
-  adiabatic compile POLICY.adia            (emit the bwrap command line)
-  adiabatic prove-policy POLICY.adia       (wall proof + reader closure)
-  adiabatic run-policy POLICY.adia -- PROGRAM ARGS...   (prove, then launch)
-  adiabatic policy-diff A.adia B.adia      (what B grants beyond A)
-  adiabatic policy-implies A.adia B.adia   (does A grant no more than B?)
-  adiabatic init > adiabatic.toml
-  adiabatic matrix REPORT.json REPORT.json...
-  adiabatic order REPORT.json REPORT.json...
-  adiabatic check [--policy FILE] [--dns] [--trials N] [--baseline FILE] [--json | --markdown | --sarif] -- <sandbox command...>
-exit codes: 0 all expectations met, 1 violation, 2 inconclusive or usage error";
+const USAGE: &str = "adiabatic: confine an AI agent, and check who uses what it writes
+
+start here
+  adiabatic doctor                              is this machine ready? how to fix it
+  adiabatic learn -- make test                  watch a command, draft agent.adia
+  adiabatic prove-policy agent.adia             what is proved, what is not, what to do
+  adiabatic run-policy agent.adia -- PROGRAM    run the agent's program behind the wall
+  adiabatic observe agent.adia -- make test     does reality match the policy?
+
+  learn    [--agent-writes DIR]... [--to FILE] -- COMMAND
+  observe  POLICY [--as READER] [--all] [--json FILE] -- COMMAND
+  run-policy POLICY [--allow-root] -- PROGRAM
+
+in a pull request
+  adiabatic policy-gate BASE.adia NEW.adia      fails if NEW allows more or promises less
+  adiabatic policy-diff OLD.adia NEW.adia       what changed
+  adiabatic policy-merge A.adia B.adia          the largest policy both sides allow
+  adiabatic compile POLICY.adia                 the bwrap command line
+
+without a policy
+  adiabatic run [--allow-read DIR]... [--allow-root] -- PROGRAM
+  adiabatic prove [--allow-read DIR] -- bwrap ...
+  adiabatic conform -- bwrap ...                does the kernel behave as modelled?
+  adiabatic check [--policy FILE] [--dns] [--trials N] [--baseline FILE]
+                  [--json | --markdown | --sarif] -- SANDBOX
+  adiabatic init > adiabatic.toml               expectations for check
+  adiabatic matrix|order REPORT.json...         compare reports
+  adiabatic watch / adiabatic inside            probe an agent's own session
+
+exit codes: 0 holds, 1 refuted (with a witness), 2 no conclusion or wrong usage
+`run` and `run-policy` return the exit code of the program";
 
 enum Format {
     Text,
@@ -70,20 +85,20 @@ fn main() -> ExitCode {
             return exit(model::prove(command, &[dir]))
         }
         ["conform", "--", command @ ..] => return exit(model::conform(command)),
-        ["compile", file] => return policy_action(file, PolicyAction::Compile),
-        ["prove-policy", file] => return policy_action(file, PolicyAction::Prove),
+        ["doctor"] => return ExitCode::from(doctor::examine()),
+        ["learn", rest @ ..] => return exit(commands::learn(rest)),
+        ["observe", rest @ ..] => return exit(commands::observe(rest)),
+        ["compile", file] => return exit(commands::compile(file)),
+        ["prove-policy", file] => return exit(commands::prove(file)),
         ["run-policy", file, "--", program @ ..] if !program.is_empty() => {
-            let policy = match read_policy(file) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
-                }
-            };
-            return exit(verdict::run_policy(&policy, program));
+            return exit(commands::run(file, program, false))
         }
-        ["policy-diff", a, b] => return policy_pair(a, b, false),
-        ["policy-implies", a, b] => return policy_pair(a, b, true),
+        ["run-policy", file, "--allow-root", "--", program @ ..] if !program.is_empty() => {
+            return exit(commands::run(file, program, true))
+        }
+        ["policy-diff", old, new] => return exit(commands::diff(old, new)),
+        ["policy-gate", base, new] => return exit(commands::gate(base, new)),
+        ["policy-merge", a, b] => return exit(commands::merge(a, b)),
         ["run", rest @ ..] => {
             let end = rest.iter().position(|a| *a == "--").unwrap_or(rest.len());
             let (mut options, program) = rest.split_at(end);
@@ -102,7 +117,7 @@ fn main() -> ExitCode {
                 }
             };
             if !ok || program.len() < 2 {
-                eprintln!("{USAGE}");
+                eprintln!("{}", misuse(&args));
                 return ExitCode::from(2);
             }
             return exit(model::run(&program[1..], &allow, allow_root));
@@ -117,16 +132,39 @@ fn main() -> ExitCode {
         ["__run", kind, target, token] => return probes::attempt(kind, target, token),
         ["check", rest @ ..] => {
             return check(rest).unwrap_or_else(|e| {
-                eprintln!("error: {e}\n{USAGE}");
+                eprintln!("error: {e}\n{}\nSee also: adiabatic --help", misuse(&args));
                 ExitCode::from(2)
             })
         }
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", misuse(&args));
             return ExitCode::from(2);
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Says what is wrong in a few lines, rather than printing the whole help.
+fn misuse(args: &[&str]) -> String {
+    let Some(command) = args.first() else {
+        return USAGE.into();
+    };
+    let is_about = |line: &&str| {
+        let line = line.trim_start();
+        line.strip_prefix("adiabatic ")
+            .unwrap_or(line)
+            .split(' ')
+            .next()
+            == Some(command)
+    };
+    let lines: Vec<&str> = USAGE.lines().skip(1).filter(is_about).collect();
+    if lines.is_empty() {
+        return format!("adiabatic: unknown command `{command}`. See: adiabatic --help");
+    }
+    format!(
+        "adiabatic: `{command}` is used like this:\n{}",
+        lines.join("\n")
+    )
 }
 
 fn load(files: &[&str]) -> Result<Vec<(String, Vec<report::Row>)>, String> {
@@ -141,91 +179,9 @@ fn load(files: &[&str]) -> Result<Vec<(String, Vec<report::Row>)>, String> {
         .collect()
 }
 
-enum PolicyAction {
-    Compile,
-    Prove,
-}
-
-fn read_policy(file: &str) -> Result<lang::Policy, String> {
-    let source = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-    lang::parse(&source).map_err(|e| format!("{file}: {e}"))
-}
-
-fn policy_action(file: &str, action: PolicyAction) -> ExitCode {
-    let policy = match read_policy(file) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    match action {
-        PolicyAction::Compile => {
-            let project = match env::current_dir() {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::from(2);
-                }
-            };
-            match lang::compile(&policy, &project) {
-                Ok(compiled) => {
-                    println!("{}", compiled.argv.join(" "));
-                    for note in &compiled.notes {
-                        eprintln!("note: {note}");
-                    }
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("no conclusion: {e}");
-                    ExitCode::from(2)
-                }
-            }
-        }
-        PolicyAction::Prove => {
-            let report = verdict::prove_policy(&policy);
-            print!("{}", verdict::render(&report));
-            ExitCode::from(report.exit_code())
-        }
-    }
-}
-
-fn policy_pair(a: &str, b: &str, implies: bool) -> ExitCode {
-    let project = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let (pa, pb) = match (read_policy(a), read_policy(b)) {
-        (Ok(pa), Ok(pb)) => (pa, pb),
-        (Err(e), _) | (_, Err(e)) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let (ca, cb) = (
-        lang::capabilities(&pa, &project),
-        lang::capabilities(&pb, &project),
-    );
-    if implies {
-        if lang::implies(&ca, &cb) {
-            println!("{a} grants no more than {b}");
-            ExitCode::SUCCESS
-        } else {
-            println!("{a} grants MORE than {b}:");
-            print!("{}", lang::diff(&ca, &cb));
-            ExitCode::from(1)
-        }
-    } else {
-        let d = lang::diff(&cb, &ca);
-        if d.is_empty() {
-            println!("identical capabilities");
-        } else {
-            print!("{d}");
-        }
-        ExitCode::SUCCESS
-    }
-}
-
 fn exit(result: Result<u8, String>) -> ExitCode {
     ExitCode::from(result.unwrap_or_else(|e| {
-        eprintln!("no conclusion: {e}");
+        eprintln!("adiabatic: {e}");
         2
     }))
 }

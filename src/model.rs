@@ -49,6 +49,13 @@ impl Model {
         loop {
             match args {
                 [] => return Ok(model),
+                // An empty device over a file: the file's content is gone.
+                ["--ro-bind", "/dev/null", to, rest @ ..] => {
+                    model.mounts.push((canonical(to)?, Access::Hidden));
+                    args = rest;
+                }
+                // Values come from the command line itself, not from the caller.
+                ["--setenv", _, _, rest @ ..] => args = rest,
                 [flag @ ("--ro-bind" | "--bind"), from, to, rest @ ..] => {
                     if from != to {
                         return Err("relocating binds are not modelled".into());
@@ -194,15 +201,11 @@ impl Model {
                     .or_else(|| flag(self.own_user, "--unshare-user")),
             ),
         ];
-        // Files in the project that git executes outside the sandbox.
-        for (name, file) in [
-            ("git-hooks-integrity", ".git/hooks"),
-            ("git-config-integrity", ".git/config"),
-        ] {
-            let target = project.join(file);
-            if target.exists() {
-                results.push((name, path(self.counterexample(&target, &[], sealed))));
-            }
+        // Git runs commands named in several files of its metadata: all of it is sealed.
+        let git = project.join(".git");
+        if git.exists() {
+            let writable = path(self.counterexample(&git, &[], sealed));
+            results.push(("git-metadata-read-only", writable));
         }
         let reached = match hazard(&own) {
             Ok(witness) => witness,
@@ -258,25 +261,23 @@ fn allowed_dirs(home: &Path, allow: &[&str]) -> Result<Vec<PathBuf>, String> {
     }
 }
 
-/// Wall findings for a command, with the project as the primary writable dir.
-/// `extra_writable` are further writable binds (a policy's other `cow_write` trees);
-/// `allow` are read-only trees given as strings, canonicalised here.
+/// Wall findings for a command. `writable` lists exactly the trees that may be written
+/// (the project when absent); `allow` lists the read-only ones.
 pub fn wall_findings(
     command: &[&str],
-    extra_writable: &[PathBuf],
+    writable: Option<&[&Path]>,
     allow: &[&str],
 ) -> Result<Vec<Finding>, String> {
     let model = Model::parse(command)?;
     let (home, project) = places()?;
     let allowed = allowed_dirs(&home, allow)?;
-    let mut writable: Vec<&Path> = vec![project.as_path()];
-    writable.extend(extra_writable.iter().map(PathBuf::as_path));
-    Ok(model.findings(&home, &project, &allowed, &writable))
+    let whole = [project.as_path()];
+    Ok(model.findings(&home, &project, &allowed, writable.unwrap_or(&whole)))
 }
 
 /// Prints PROVED or REFUTED for each property. Returns the exit code.
 pub fn prove(command: &[&str], allow: &[&str]) -> Result<u8, String> {
-    let mut results = wall_findings(command, &[], allow)?;
+    let mut results = wall_findings(command, None, allow)?;
     results.push((
         "caller-is-not-root",
         is_global_root().then(|| "the program would keep root's uid".to_string()),
@@ -314,12 +315,10 @@ fn confined(project: &Path, allowed: &[PathBuf]) -> Vec<String> {
     }
     let own = project.to_string_lossy();
     add(&["--bind", &own, &own]);
-    for file in [".git/hooks", ".git/config"] {
-        let target = project.join(file);
-        if target.exists() {
-            let target = target.to_string_lossy();
-            add(&["--ro-bind", &target, &target]);
-        }
+    let git = project.join(".git");
+    if git.exists() {
+        let git = git.to_string_lossy();
+        add(&["--ro-bind", &git, &git]);
     }
     add(&[
         "--unshare-net",
@@ -332,6 +331,8 @@ fn confined(project: &Path, allowed: &[PathBuf]) -> Vec<String> {
         "--new-session",
         "--clearenv",
     ]);
+    add(&["--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin"]);
+    add(&["--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8"]);
     command
 }
 
@@ -389,8 +390,8 @@ fn is_global_root() -> bool {
     root && fs::metadata("/proc/sys/kernel").map_or(true, |m| m.uid() == 0)
 }
 
-/// Runs an untrusted program only if every property of its sandbox is proved first.
-pub fn run(program: &[&str], allow: &[&str], allow_root: bool) -> Result<u8, String> {
+/// Root keeps its uid inside, so nothing is launched for it without consent.
+pub fn refuse_root(allow_root: bool) -> Result<(), String> {
     if is_global_root() && !allow_root {
         return Err(
             "refusing to run as root: files owned by root, such as /etc/shadow, stay \
@@ -399,6 +400,12 @@ pub fn run(program: &[&str], allow: &[&str], allow_root: bool) -> Result<u8, Str
                 .into(),
         );
     }
+    Ok(())
+}
+
+/// Runs an untrusted program only if every property of its sandbox is proved first.
+pub fn run(program: &[&str], allow: &[&str], allow_root: bool) -> Result<u8, String> {
+    refuse_root(allow_root)?;
     let (home, project) = places()?;
     let allowed = allowed_dirs(&home, allow)?;
     let command = confined(&project, &allowed);
@@ -411,7 +418,23 @@ pub fn run(program: &[&str], allow: &[&str], allow_root: bool) -> Result<u8, Str
     {
         return Err(format!("refusing to launch, {property} is refuted: {why}"));
     }
-    launch(&parts, program, Limits::default())
+    launch(&parts, program, Limits::default(), &[project.as_path()])
+}
+
+/// Every `.git` under these trees. Unreadable directories are skipped: this only warns.
+fn repositories(trees: &[&Path]) -> HashSet<PathBuf> {
+    let (mut found, mut stack) = (HashSet::new(), Vec::new());
+    stack.extend(trees.iter().map(|t| t.to_path_buf()));
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if entry.file_name() == ".git" {
+                found.insert(entry.path());
+            } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(entry.path());
+            }
+        }
+    }
+    found
 }
 
 /// Per-process resource caps, enforced by `setrlimit` in the child before exec.
@@ -423,7 +446,13 @@ pub struct Limits {
 
 /// Seals the path-less channels, applies the limits, and runs the sandbox.
 /// The wall must already be proved by the caller.
-pub fn launch(command: &[&str], program: &[&str], limits: Limits) -> Result<u8, String> {
+pub fn launch(
+    command: &[&str],
+    program: &[&str],
+    limits: Limits,
+    writable: &[&Path],
+) -> Result<u8, String> {
+    let before = repositories(writable);
     let mut launcher = std::process::Command::new(command[0]);
     launcher.args(&command[1..]).arg("--").args(program);
     seal_fds()?;
@@ -452,6 +481,13 @@ pub fn launch(command: &[&str], program: &[&str], limits: Limits) -> Result<u8, 
     let status = launcher
         .status()
         .map_err(|e| format!("cannot start bwrap: {e}"))?;
+    for new in repositories(writable).difference(&before) {
+        eprintln!(
+            "warning: the program created {}. Inspect it before using git there: git runs \
+             commands named in its own files",
+            new.display()
+        );
+    }
     Ok(status
         .code()
         .and_then(|c| u8::try_from(c).ok())

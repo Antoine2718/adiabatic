@@ -72,7 +72,15 @@ A process inside could still connect to a host Unix socket in `/tmp` (a `tmux` s
 Both are now checked. For each inode, if fewer names are found in the visible trees than its link count, a name exists outside. The check holds at launch time only: the host can create a link or a socket afterwards (a time-of-check to time-of-use gap). System directories and host submounts are not scanned.
 
 ## 8. What confinement cannot do
-The agent may write in the project, and that code is run later by a human or by CI. No mount policy separates a useful change from a malicious one. This needs review and monitoring, the subject of AI Control.
+The agent writes files that someone uses later, with other rights. No mount policy settles
+that: `prove` and `conform` are functions of the wall, while the harm also depends on the
+reader. Hence the reader graph ([ADR 0002](adr-0002-reader-theory.md)) and its observation
+([ADR 0003](adr-0003-observation.md)).
+
+Git is such a reader: it runs commands named in its own metadata. Until 0.16 only the hooks
+and the main configuration file were read-only, which was not enough. All of `.git` is now.
+If the program creates a repository elsewhere in a writable tree, `run` and `run-policy`
+report it at the end; they do not prevent it.
 
 ## 9. Paths are only one kind of handle (0.13.0)
 Sections 5 to 7 quantify over **paths**. Security is about **resources**: inodes, processes, memory segments, keys, kernel settings. Let $H$ be the set of handles a process can name and $\rho : H \rightharpoonup R$ the partial map that resolves a handle to a resource. What the process reaches is $\rho(H)$. The theorem of section 5 describes $\rho$ on paths only, and three things can go wrong.
