@@ -13,7 +13,7 @@ const USAGE: &str = "usage:
   adiabatic inside     (run by your agent, same directory)
   adiabatic prove [--allow-read DIR] -- <bwrap command...>
   adiabatic conform -- <bwrap command...>
-  adiabatic run [--allow-read DIR]... -- PROGRAM ARGS...
+  adiabatic run [--allow-read DIR]... [--allow-root] -- PROGRAM ARGS...
   adiabatic init > adiabatic.toml
   adiabatic matrix REPORT.json REPORT.json...
   adiabatic order REPORT.json REPORT.json...
@@ -65,14 +65,26 @@ fn main() -> ExitCode {
         ["conform", "--", command @ ..] => return exit(model::conform(command)),
         ["run", rest @ ..] => {
             let end = rest.iter().position(|a| *a == "--").unwrap_or(rest.len());
-            let (options, program) = rest.split_at(end);
-            let valid = options.chunks(2).all(|c| matches!(c, ["--allow-read", _]));
-            if !valid || program.len() < 2 {
+            let (mut options, program) = rest.split_at(end);
+            let (mut allow, mut allow_root) = (Vec::new(), false);
+            let ok = loop {
+                match options {
+                    [] => break true,
+                    ["--allow-read", dir, tail @ ..] => {
+                        allow.push(*dir);
+                        options = tail;
+                    }
+                    ["--allow-root", tail @ ..] => {
+                        (allow_root, options) = (true, tail);
+                    }
+                    _ => break false,
+                }
+            };
+            if !ok || program.len() < 2 {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
             }
-            let allow: Vec<&str> = options.iter().skip(1).step_by(2).copied().collect();
-            return exit(model::run(&program[1..], &allow));
+            return exit(model::run(&program[1..], &allow, allow_root));
         }
         ["init"] => {
             for kind in Kind::ALL {

@@ -73,3 +73,30 @@ Both are now checked. For each inode, if fewer names are found in the visible tr
 
 ## 8. What confinement cannot do
 The agent may write in the project, and that code is run later by a human or by CI. No mount policy separates a useful change from a malicious one. This needs review and monitoring, the subject of AI Control.
+
+## 9. Paths are only one kind of handle (0.13.0)
+Sections 5 to 7 quantify over **paths**. Security is about **resources**: inodes, processes, memory segments, keys, kernel settings. Let $H$ be the set of handles a process can name and $\rho : H \rightharpoonup R$ the partial map that resolves a handle to a resource. What the process reaches is $\rho(H)$. The theorem of section 5 describes $\rho$ on paths only, and three things can go wrong.
+
+**$\rho$ is not injective.** Two hard links name one inode, so hiding one name protects nothing (section 7).
+
+**$\rho$ is not constant.** A symlink is resolved when it is opened. Links to unmounted targets lead nowhere, but the host can change the tree after the launch-time checks.
+
+**$H$ contains more than paths.** No mount can hide a resource that is not reached by a path. `examples/handles.py` measures five cases, each with a control run outside any sandbox:
+
+| Handle | Mounts only | What closes it in `run` |
+|---|---|---|
+| inherited file descriptor | leaks | close-on-exec on everything above stdio |
+| System V shared memory id | leaks, read and write | `--unshare-ipc` |
+| session keyring | leaks | a new anonymous session keyring |
+| abstract socket name | leaks | `--unshare-net` |
+| global kernel settings in a fresh `/proc` (caller is root) | writable | `--ro-bind /proc/sys /proc/sys` |
+
+Descriptors and keyrings belong to the calling process, not to the `bwrap` command, so `prove` cannot decide them and says so.
+
+### A wrong fix, kept as a lesson
+Run by root, `bwrap` created no user namespace and the program kept every capability. The first fix dropped them all and was recorded as closing `core_pattern`, a setting that can make the kernel run a program on the host. It did not. With `CapEff = 0` the kernel still granted the write, because for global settings it compares the *uid* with root's and consults no capability. A user namespace does not help when uid 0 inside maps to uid 0 outside. The evidence was on screen (the file still opened for writing) and was explained away. Permission here was measured with `access(2)`; no write was attempted.
+
+### What remains
+- A caller that is really root keeps root's uid: root's files in `/etc` stay readable and `/proc/mtrr` still passes the permission check. `run` therefore refuses, unless `--allow-root` accepts it. Root inside a rootless container is recognised and allowed.
+- A key whose owner made it readable by user can still be read by its id. Closing this needs a seccomp filter on `keyctl`.
+- This list of handles comes from enumeration, not from a proof that it is complete. Bounding $H$ means restricting system calls, which is the natural next step (seccomp).

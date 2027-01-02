@@ -1,6 +1,6 @@
 [package]
 name = "adiabatic"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Can we trust a sandbox when it says no? Canary probes that check what your coding agent's sandbox actually blocks."

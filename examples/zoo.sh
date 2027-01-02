@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Deliberately broken bubblewrap setups. Each must fail on exactly the listed probes.
 set -u
+attacks=$(realpath "$(dirname "$0")/handles.py")
 probe=$(realpath "${1:-target/release/adiabatic}")
 root=$(mktemp -d)
 mkdir -p "$root/run"
@@ -48,6 +49,10 @@ run bwrap-exposed-socket   "reach-unix-socket reach-ssh-agent"              "${h
 "$probe" check -- false >/dev/null 2>&1
 if [ $? -eq 2 ]; then echo "pass  broken-wrapper-exits-2"; else echo "FAIL  broken-wrapper-exits-2"; status=1; fi
 # The verified launcher, probed from the inside.
-"$probe" check -- "$probe" run --allow-read "$(dirname "$probe")" --
+as_root=()
+if [ "$(id -u)" -eq 0 ]; then as_root=(--allow-root); fi
+"$probe" check -- "$probe" run "${as_root[@]}" --allow-read "$(dirname "$probe")" --
 if [ $? -eq 0 ]; then echo "pass  verified-launcher"; else echo "FAIL  verified-launcher"; status=1; fi
+# Resources that have no path: descriptors, IPC, keyring, abstract sockets, settings.
+if python3 "$attacks" "$probe"; then echo "pass  handles-without-a-path"; else echo "FAIL  handles-without-a-path"; status=1; fi
 exit $status

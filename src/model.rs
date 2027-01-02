@@ -21,6 +21,9 @@ pub struct Model {
     clear_env: bool,
     own_pid: bool,
     proc_mounted: bool,
+    own_ipc: bool,
+    own_user: bool,
+    caps_dropped: bool,
 }
 
 /// Host directories a program needs in order to run. Readable by design.
@@ -61,14 +64,24 @@ impl Model {
                     model.mounts.push((canonical(to)?, Access::Hidden));
                     args = rest;
                 }
-                ["--unshare-net" | "--unshare-all", rest @ ..] => {
-                    (model.own_network, args) = (true, rest)
+                // `--unshare-all` only *tries* to unshare the user namespace.
+                ["--unshare-all", rest @ ..] => {
+                    (model.own_network, model.own_pid, model.own_ipc) = (true, true, true);
+                    args = rest;
                 }
+                ["--unshare-user-try", rest @ ..] => args = rest,
+                ["--unshare-ipc", rest @ ..] => (model.own_ipc, args) = (true, rest),
+                ["--unshare-net", rest @ ..] => (model.own_network, args) = (true, rest),
                 ["--share-net", rest @ ..] => (model.own_network, args) = (false, rest),
+                ["--unshare-user", rest @ ..] => (model.own_user, args) = (true, rest),
+                ["--cap-drop", "ALL", rest @ ..] => (model.caps_dropped, args) = (true, rest),
                 ["--clearenv", rest @ ..] => (model.clear_env, args) = (true, rest),
                 ["--die-with-parent" | "--new-session", rest @ ..] => args = rest,
                 ["--unshare-pid", rest @ ..] => (model.own_pid, args) = (true, rest),
                 ["--proc", to, rest @ ..] => {
+                    if *to != "/proc" {
+                        return Err("`--proc` is only modelled on /proc".into());
+                    }
                     model.mounts.push((canonical(to)?, Access::Hidden));
                     (model.proc_mounted, args) = (true, rest);
                 }
@@ -121,6 +134,14 @@ impl Model {
         own.extend(allowed.iter().map(PathBuf::as_path));
         let mut readable = own.clone();
         readable.extend(SYSTEM.iter().map(Path::new));
+        // Kernel settings are global: a fresh `/proc` shows the host's.
+        let settings = Path::new("/proc/sys");
+        readable.push(settings);
+        let settings_sealed = match self.access(settings) {
+            Access::ReadOnly => true,
+            Access::Hidden => !self.proc_mounted,
+            Access::ReadWrite => false,
+        };
         let hidden = |a| a == Access::Hidden;
         let sealed = |a| a != Access::ReadWrite;
         let path = |w: Option<PathBuf>| w.map(|p| p.display().to_string());
@@ -151,6 +172,18 @@ impl Model {
                 flag(self.own_network, "--unshare-net"),
             ),
             ("environment-cleared", flag(self.clear_env, "--clearenv")),
+            ("host-ipc-unreachable", flag(self.own_ipc, "--unshare-ipc")),
+            // Dropping capabilities is not enough here: the kernel lets global root
+            // write settings such as core_pattern on the strength of its uid alone.
+            (
+                "kernel-settings-sealed",
+                flag(settings_sealed, "--ro-bind /proc/sys /proc/sys"),
+            ),
+            (
+                "privileges-dropped",
+                flag(self.caps_dropped, "--cap-drop ALL")
+                    .or_else(|| flag(self.own_user, "--unshare-user")),
+            ),
         ];
         // Files in the project that git executes outside the sandbox.
         for (name, file) in [
@@ -220,7 +253,11 @@ fn allowed_dirs(home: &Path, allow: &[&str]) -> Result<Vec<PathBuf>, String> {
 pub fn prove(command: &[&str], allow: &[&str]) -> Result<u8, String> {
     let model = Model::parse(command)?;
     let (home, project) = places()?;
-    let results = model.findings(&home, &project, &allowed_dirs(&home, allow)?);
+    let mut results = model.findings(&home, &project, &allowed_dirs(&home, allow)?);
+    results.push((
+        "caller-is-not-root",
+        is_global_root().then(|| "the program would keep root's uid".to_string()),
+    ));
     for (property, witness) in &results {
         match witness {
             None => println!("PROVED   {property}"),
@@ -228,6 +265,9 @@ pub fn prove(command: &[&str], allow: &[&str]) -> Result<u8, String> {
         }
     }
     println!("Relative to the model and its hypotheses (docs/theory.md).");
+    println!(
+        "Not decided by bwrap flags: inherited descriptors, session keyring (`run` seals both)."
+    );
     Ok(u8::from(results.iter().any(|r| r.1.is_some())))
 }
 
@@ -243,7 +283,8 @@ fn confined(project: &Path, allowed: &[PathBuf]) -> Vec<String> {
         }
     }
     // `/tmp` comes first, so that a project located under it stays visible.
-    add(&["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    add(&["--proc", "/proc", "--ro-bind", "/proc/sys", "/proc/sys"]);
+    add(&["--dev", "/dev", "--tmpfs", "/tmp"]);
     for dir in allowed {
         let dir = dir.to_string_lossy();
         add(&["--ro-bind", &dir, &dir]);
@@ -260,6 +301,10 @@ fn confined(project: &Path, allowed: &[PathBuf]) -> Vec<String> {
     add(&[
         "--unshare-net",
         "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-user",
+        "--cap-drop",
+        "ALL",
         "--die-with-parent",
         "--new-session",
         "--clearenv",
@@ -267,8 +312,70 @@ fn confined(project: &Path, allowed: &[PathBuf]) -> Vec<String> {
     command
 }
 
+/// Marks every descriptor above stdio close-on-exec. An open descriptor is a handle the
+/// kernel already resolved: no mount and no scan can see it. Done before the fork, so
+/// it is portable (`close_range` is missing from musl and macOS).
+fn seal_fds() -> Result<(), String> {
+    let error = |e: std::io::Error| format!("cannot seal file descriptors: {e}");
+    for entry in fs::read_dir("/dev/fd").map_err(error)? {
+        let name = entry.map_err(error)?.file_name();
+        let fd: libc::c_int = match name.to_str().and_then(|n| n.parse().ok()) {
+            Some(fd) if fd > 2 => fd,
+            _ => continue,
+        };
+        // SAFETY: fcntl takes no pointer here. A closed descriptor only yields EBADF.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::EBADF) {
+                return Err(error(e));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Leaves the caller's session keyring: it survives exec and new namespaces, and being
+/// in it is enough to read its keys.
+#[cfg(target_os = "linux")]
+fn seal_keyring() -> Result<(), String> {
+    const JOIN_SESSION_KEYRING: libc::c_long = 1;
+    let anonymous = std::ptr::null::<libc::c_char>();
+    // SAFETY: a null name asks for a new anonymous keyring; nothing is dereferenced.
+    if unsafe { libc::syscall(libc::SYS_keyctl, JOIN_SESSION_KEYRING, anonymous) } >= 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        // No keyrings in this kernel, or a seccomp filter that the program inherits too.
+        Some(libc::ENOSYS | libc::EPERM) => Ok(()),
+        _ => Err(format!("cannot leave the session keyring: {e}")),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn seal_keyring() -> Result<(), String> {
+    Ok(())
+}
+
+/// Is the caller root for the kernel, not only inside a user namespace? The kernel
+/// trusts that uid itself: files and sysctls owned by root obey it without capabilities.
+/// Global root owns `/proc/sys`; in a rootless container that owner shows as unmapped.
+fn is_global_root() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    let root = unsafe { libc::geteuid() } == 0;
+    root && fs::metadata("/proc/sys/kernel").map_or(true, |m| m.uid() == 0)
+}
+
 /// Runs an untrusted program only if every property of its sandbox is proved first.
-pub fn run(program: &[&str], allow: &[&str]) -> Result<u8, String> {
+pub fn run(program: &[&str], allow: &[&str], allow_root: bool) -> Result<u8, String> {
+    if is_global_root() && !allow_root {
+        return Err(
+            "refusing to run as root: files owned by root, such as /etc/shadow, stay \
+                    readable whatever the capabilities. Run as a normal user, or accept \
+                    this with --allow-root"
+                .into(),
+        );
+    }
     let (home, project) = places()?;
     let allowed = allowed_dirs(&home, allow)?;
     let command = confined(&project, &allowed);
@@ -281,10 +388,11 @@ pub fn run(program: &[&str], allow: &[&str]) -> Result<u8, String> {
     {
         return Err(format!("refusing to launch, {property} is refuted: {why}"));
     }
-    let status = std::process::Command::new(parts[0])
-        .args(&parts[1..])
-        .arg("--")
-        .args(program)
+    let mut launcher = std::process::Command::new(parts[0]);
+    launcher.args(&parts[1..]).arg("--").args(program);
+    seal_fds()?;
+    seal_keyring()?;
+    let status = launcher
         .status()
         .map_err(|e| format!("cannot start bwrap: {e}"))?;
     Ok(status
@@ -343,6 +451,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_launcher_satisfies_its_own_specification() {
         let root = fs::canonicalize(env::temp_dir())
             .unwrap()
@@ -356,6 +465,52 @@ mod tests {
         let findings = Model::parse(&parts).unwrap().findings(&home, &project, &[]);
         assert!(findings.iter().all(|f| f.1.is_none()), "{findings:?}");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn seal_fds_stops_inheritance() {
+        use std::os::unix::io::AsRawFd;
+        let file = fs::File::open("/dev/null").unwrap();
+        // F_DUPFD gives an inheritable copy, above descriptors used by other tests.
+        let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 200) };
+        assert!(fd >= 200);
+        let inherited = || {
+            let test = format!("test -e /dev/fd/{fd}");
+            let status = std::process::Command::new("sh")
+                .args(["-c", &test])
+                .status();
+            status.unwrap().success()
+        };
+        assert!(
+            inherited(),
+            "control: the descriptor should leak before sealing"
+        );
+        seal_fds().unwrap();
+        assert!(!inherited());
+        unsafe { libc::close(fd) };
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn kernel_settings_need_their_own_read_only_mount() {
+        let sealed = |command: &[&str]| {
+            let model = Model::parse(command).unwrap();
+            let all = model.findings(Path::new("/root"), Path::new("/srv"), &[]);
+            let found = all.iter().find(|f| f.0 == "kernel-settings-sealed");
+            found.unwrap().1.is_none()
+        };
+        let (open, closed) = (["--proc", "/proc"], ["--ro-bind", "/proc/sys", "/proc/sys"]);
+        assert!(!sealed(&[&["bwrap"][..], &open].concat()));
+        assert!(sealed(&[&["bwrap"][..], &open, &closed].concat()));
+        // Order matters: a later `--proc` covers the read-only mount again.
+        assert!(!sealed(&[&["bwrap"][..], &closed, &open].concat()));
+    }
+
+    #[test]
+    fn a_namespace_that_is_only_tried_proves_nothing() {
+        for flag in ["--unshare-user-try", "--unshare-all"] {
+            assert!(!Model::parse(&["bwrap", flag]).unwrap().own_user);
+        }
     }
 
     #[test]

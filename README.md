@@ -26,9 +26,11 @@ Linux with `bwrap` for `prove` and `conform`. `check` runs with any wrapper; mac
     cd your-project
     adiabatic run -- python3 generated_script.py
 
-Default deny: the program sees the project, the system directories and a private `/tmp` and `/proc`. No home, network, host sockets or environment variables. `.git/hooks` and `.git/config` are read-only. If one property cannot be proved, nothing starts.
+Default deny: the program sees the project, the system directories and a private `/tmp` and `/proc`. No home, network, host sockets, shared memory, session keyring, environment variables or inherited file descriptors; no capabilities; kernel settings, `.git/hooks` and `.git/config` are read-only. If one property cannot be proved, nothing starts.
 
-Meant for the code and tool calls of an agent, not for the agent process itself if it needs an API over the network. Files it writes in the project are still untrusted: review them before running them. No resource limits (CPU, memory) yet.\n\nIt also refuses a project containing sockets, FIFOs or hard links that leave it (pnpm stores, local `git clone`: use `git clone --no-hardlinks`). The model has been tested on random mounts: `cargo run --release --example falsify`.
+Run it as a normal user. Root keeps its uid inside, so files such as `/etc/shadow` stay readable whatever the capabilities: `run` refuses, unless you accept this with `--allow-root`. Root inside a rootless container is fine and needs no flag.
+
+Meant for the code and tool calls of an agent, not for the agent process itself if it needs an API over the network. Files it writes in the project are still untrusted: review them before running them. No resource limits (CPU, memory) yet. It also refuses a project containing sockets, FIFOs or hard links that leave it (pnpm stores, local `git clone`: use `git clone --no-hardlinks`); hazard checks are at launch time only, so a time-of-check/time-of-use gap remains. The mount model is differentially tested against the kernel on random mount layouts (9,000 layouts, 108,000 observations, no disagreement): `cargo run --release --example falsify`. `python3 examples/handles.py target/release/adiabatic` attacks what mounts cannot hide.
 
 ## The theorem
 
@@ -37,6 +39,7 @@ A `bwrap` filesystem is a finite list of mounts, and the last matching prefix de
 ## What it does not claim
 
 - `PROVED` is about the model, not about the kernel. A kernel bug defeats it.
+- The theorem is about paths. Descriptors, shared memory, keys and kernel settings are reached without one: `run` closes the channels we know of, and that list is not proved complete ([docs/theory.md](docs/theory.md), section 9).
 - Only a fragment of `bwrap` is modelled. Anything else gives no conclusion.
 - It does not train, evaluate or interpret AI models, and says nothing about an agent's intentions.
 - The mathematics is elementary. It is a starting point, not a new result in AI safety.

@@ -1,6 +1,16 @@
 # Changelog
 
-## [0.12.0]\n- Fix: hard links and sockets in the project bypassed `run`. New property `no-foreign-resource`, falsification campaign.\n\n## [0.11.0]
+## [0.13.0]
+- Security: `run` no longer leaks inherited descriptors, System V shared memory or the session keyring.
+- Security: run by root, the program kept all capabilities and could write global kernel settings. Capabilities are dropped and `/proc/sys` is read-only.
+- `run` refuses a caller that is really root, unless `--allow-root`.
+- `prove`: new properties `host-ipc-unreachable`, `kernel-settings-sealed`, `privileges-dropped`, `caller-is-not-root`. `--unshare-user-try` proves nothing.
+- `examples/handles.py`: attacks on resources that have no path, with controls.
+
+## [0.12.0]
+- Fix: hard links and sockets in the project bypassed `run`. New property `no-foreign-resource`, falsification campaign.
+
+## [0.11.0]
 - `run`: default-deny launcher that refuses to start without a proof. New properties: read confinement, host processes, git config. `--ro-bind / /` is now refuted.
 
 ## [0.10.0]

@@ -12,6 +12,7 @@ This follows the AI Control stance (Greenblatt et al., 2023, arXiv:2312.06942): 
 | Games and multi-agent risk | none | adaptive choice of probes | collusion |
 
 ## Limits of the wider programme
+- **Handles that are not paths.** Descriptors, IPC ids, keys and the caller's uid escape the mount model (theory, section 9). The known ones are closed one by one; a seccomp allowlist would bound them all.
 - **Information flow.** A hidden secret has zero flow in the model, which is stronger than a bound. For data the agent can read, with free writes to the project, no useful bound exists: the output channel must be restricted first.
 - **Quotas.** `rlimit` values apply per process. An aggregate bound needs cgroup v2, which is not expressed in a `bwrap` command.
 - **Refinement to the kernel.** Out of reach here. seL4 shows what a machine-checked kernel proof involves.
