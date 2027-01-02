@@ -1,0 +1,9 @@
+// A human reviews the agent's prose. Free text is a program for a person, so the reader is
+// unbounded and safety cannot be closed: reported as READER_UNBOUNDED, never PROVED.
+policy "human-review" {
+  filesystem { read_only "/usr", "/etc"  cow_write "./notes" }
+  network none
+  ipc     none
+  domains { domain agent { authority: inert }  domain maintainer { authority: unbounded } }
+  readers { reader review in maintainer reads "./notes" interprets inert }
+}

@@ -1,0 +1,9 @@
+// The only downstream reader displays the diff; it does not run it. Non-amplification holds.
+policy "inert-reader" {
+  filesystem { read_only "/usr", "/etc"  cow_write "./src" }
+  network none
+  ipc     none
+  domains { domain agent { authority: inert }  domain viewer { authority: read_data } }
+  readers { reader show in viewer reads "./src" interprets inert }
+  assert no_amplification(agent)
+}

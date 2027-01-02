@@ -1,0 +1,23 @@
+// A coding agent that may edit its own sources. The CI that later runs those sources is
+// declared, and because it executes them it amplifies the inert agent: with
+// no_amplification asserted, `prove-policy` refuses. Run the tests inside `run-policy`
+// instead, and the amplifying edge disappears.
+policy "strict-coding-agent" {
+  filesystem {
+    read_only  "/usr", "/etc"
+    cow_write  "./src", "./tests"
+    deny       "**/.env"
+  }
+  network none
+  ipc     none
+  limits { max_cpu_seconds 60  max_memory_bytes 2GB }
+  domains {
+    domain agent { authority: inert }
+    domain ci    { authority: run_code }
+  }
+  readers {
+    reader tests in ci reads "./src" interprets executable
+  }
+  assert no_escape(cow_write)
+  assert no_amplification(agent)
+}

@@ -1,11 +1,13 @@
 //! `adiabatic`: checks what a sandbox actually blocks.
 
+use adiabatic::lang;
 use adiabatic::model;
 use adiabatic::policy::Policy;
 use adiabatic::probes::{self, Kind, Verdict};
-use adiabatic::{report, session, signals};
+use adiabatic::{report, session, signals, verdict};
 use std::env;
 use std::fs;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
@@ -14,6 +16,11 @@ const USAGE: &str = "usage:
   adiabatic prove [--allow-read DIR] -- <bwrap command...>
   adiabatic conform -- <bwrap command...>
   adiabatic run [--allow-read DIR]... [--allow-root] -- PROGRAM ARGS...
+  adiabatic compile POLICY.adia            (emit the bwrap command line)
+  adiabatic prove-policy POLICY.adia       (wall proof + reader closure)
+  adiabatic run-policy POLICY.adia -- PROGRAM ARGS...   (prove, then launch)
+  adiabatic policy-diff A.adia B.adia      (what B grants beyond A)
+  adiabatic policy-implies A.adia B.adia   (does A grant no more than B?)
   adiabatic init > adiabatic.toml
   adiabatic matrix REPORT.json REPORT.json...
   adiabatic order REPORT.json REPORT.json...
@@ -63,6 +70,20 @@ fn main() -> ExitCode {
             return exit(model::prove(command, &[dir]))
         }
         ["conform", "--", command @ ..] => return exit(model::conform(command)),
+        ["compile", file] => return policy_action(file, PolicyAction::Compile),
+        ["prove-policy", file] => return policy_action(file, PolicyAction::Prove),
+        ["run-policy", file, "--", program @ ..] if !program.is_empty() => {
+            let policy = match read_policy(file) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            return exit(verdict::run_policy(&policy, program));
+        }
+        ["policy-diff", a, b] => return policy_pair(a, b, false),
+        ["policy-implies", a, b] => return policy_pair(a, b, true),
         ["run", rest @ ..] => {
             let end = rest.iter().position(|a| *a == "--").unwrap_or(rest.len());
             let (mut options, program) = rest.split_at(end);
@@ -118,6 +139,88 @@ fn load(files: &[&str]) -> Result<Vec<(String, Vec<report::Row>)>, String> {
             Ok((name.to_string_lossy().into_owned(), rows))
         })
         .collect()
+}
+
+enum PolicyAction {
+    Compile,
+    Prove,
+}
+
+fn read_policy(file: &str) -> Result<lang::Policy, String> {
+    let source = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    lang::parse(&source).map_err(|e| format!("{file}: {e}"))
+}
+
+fn policy_action(file: &str, action: PolicyAction) -> ExitCode {
+    let policy = match read_policy(file) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match action {
+        PolicyAction::Compile => {
+            let project = match env::current_dir() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            match lang::compile(&policy, &project) {
+                Ok(compiled) => {
+                    println!("{}", compiled.argv.join(" "));
+                    for note in &compiled.notes {
+                        eprintln!("note: {note}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("no conclusion: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        PolicyAction::Prove => {
+            let report = verdict::prove_policy(&policy);
+            print!("{}", verdict::render(&report));
+            ExitCode::from(report.exit_code())
+        }
+    }
+}
+
+fn policy_pair(a: &str, b: &str, implies: bool) -> ExitCode {
+    let project = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let (pa, pb) = match (read_policy(a), read_policy(b)) {
+        (Ok(pa), Ok(pb)) => (pa, pb),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let (ca, cb) = (
+        lang::capabilities(&pa, &project),
+        lang::capabilities(&pb, &project),
+    );
+    if implies {
+        if lang::implies(&ca, &cb) {
+            println!("{a} grants no more than {b}");
+            ExitCode::SUCCESS
+        } else {
+            println!("{a} grants MORE than {b}:");
+            print!("{}", lang::diff(&ca, &cb));
+            ExitCode::from(1)
+        }
+    } else {
+        let d = lang::diff(&cb, &ca);
+        if d.is_empty() {
+            println!("identical capabilities");
+        } else {
+            print!("{d}");
+        }
+        ExitCode::SUCCESS
+    }
 }
 
 fn exit(result: Result<u8, String>) -> ExitCode {

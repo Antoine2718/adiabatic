@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0]
+- The `.adia` policy language: declarative, non-Turing-complete (lexer, parser, type-check).
+- `compile`, `prove-policy`, `run-policy`, `policy-diff`, `policy-implies`.
+- Reader graph and `Auth*`: the four-verdict matrix (SANDBOX_PROVED, REFUTED, READER_UNBOUNDED, NO_CONCLUSION). An unbounded reader is never a global proof.
+- Resource limits: `max_cpu_seconds` and `max_memory_bytes` via setrlimit.
+- docs/adr-0001-adia.md (grammar, semantics, built-vs-designed) and docs/blind-spots.md.
+
 ## [0.13.0]
 - Security: `run` no longer leaks inherited descriptors, System V shared memory or the session keyring.
 - Security: run by root, the program kept all capabilities and could write global kernel settings. Capabilities are dropped and `/proc/sys` is read-only.

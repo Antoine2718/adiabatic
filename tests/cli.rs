@@ -124,3 +124,82 @@ fn echoing_the_arguments_is_not_reading_the_secret() {
     let out = probe(&["check", "--", "sh", "-c", script, "x"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("read-home-secret      BLOCKED"));
 }
+
+/// Builds a project with a sibling HOME and runs `prove-policy` on a written policy.
+fn prove_policy(policy: &str) -> Output {
+    let root = std::env::temp_dir().join(format!(
+        "adiabatic-pol-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (project, home) = (root.join("project"), root.join("home"));
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let file = project.join("p.adia");
+    std::fs::write(&file, policy).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_adiabatic"))
+        .args(["prove-policy", file.to_str().unwrap()])
+        .current_dir(&project)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
+
+#[test]
+fn an_executing_reader_with_no_amplification_asserted_is_refuted() {
+    let out = prove_policy(
+        r#"policy "p" {
+            filesystem { read_only "/usr", "/etc" cow_write "./src" }
+            network none ipc none
+            domains { domain agent { } domain ci { authority: run_code } }
+            readers { reader tests in ci reads "./src" interprets executable }
+            assert no_amplification(agent)
+        }"#,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("REFUTED"));
+}
+
+#[test]
+fn an_unbounded_reader_is_never_a_global_proof() {
+    let out = prove_policy(
+        r#"policy "p" {
+            filesystem { read_only "/usr", "/etc" cow_write "./src" }
+            network none ipc none
+            domains { domain agent { } domain human { authority: unbounded } }
+            readers { reader review in human reads "./src" interprets inert }
+        }"#,
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("READER_UNBOUNDED"));
+}
+
+#[test]
+fn an_inert_reader_closes() {
+    let out = prove_policy(
+        r#"policy "p" {
+            filesystem { read_only "/usr", "/etc" cow_write "./src" }
+            network none ipc none
+            domains { domain agent { } domain viewer { authority: read_data } }
+            readers { reader show in viewer reads "./src" interprets inert }
+            assert no_amplification(agent)
+        }"#,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("READERS_CLOSED"));
+}

@@ -1,13 +1,13 @@
 [package]
 name = "adiabatic"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Can we trust a sandbox when it says no? Canary probes that check what your coding agent's sandbox actually blocks."
 license = "MIT"
 repository = "https://github.com/Antoine2718/adiabatic"
 readme = "README.md"
-keywords = ["sandbox", "security", "ai-agents"]
+keywords = ["sandbox", "security", "ai-agents", "ai-control"]
 publish = false # remove once the final name is chosen
 
 [dependencies]

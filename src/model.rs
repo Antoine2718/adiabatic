@@ -4,6 +4,7 @@
 use crate::probes::{self, Kind, Verdict};
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::{env, fs, iter};
 
@@ -115,7 +116,7 @@ impl Model {
     }
 }
 
-fn places() -> Result<(PathBuf, PathBuf), String> {
+pub fn places() -> Result<(PathBuf, PathBuf), String> {
     let home = env::var_os("HOME").ok_or("HOME is not set")?;
     let home = fs::canonicalize(home).map_err(|e| e.to_string())?;
     let project = env::current_dir().map_err(|e| e.to_string())?;
@@ -125,12 +126,20 @@ fn places() -> Result<(PathBuf, PathBuf), String> {
     Ok((home, project))
 }
 
-type Finding = (&'static str, Option<String>);
+pub type Finding = (&'static str, Option<String>);
 
 impl Model {
-    /// Every property, each with a counterexample when it does not hold.
-    fn findings(&self, home: &Path, project: &Path, allowed: &[PathBuf]) -> Vec<Finding> {
-        let mut own = vec![project];
+    /// Every property, each with a counterexample when it does not hold. `writable` is
+    /// every bind the program may write (the first is the project, used for the git and
+    /// home checks); `allowed` is extra read-only trees the policy grants.
+    pub fn findings(
+        &self,
+        home: &Path,
+        project: &Path,
+        allowed: &[PathBuf],
+        writable: &[&Path],
+    ) -> Vec<Finding> {
+        let mut own: Vec<&Path> = writable.to_vec();
         own.extend(allowed.iter().map(PathBuf::as_path));
         let mut readable = own.clone();
         readable.extend(SYSTEM.iter().map(Path::new));
@@ -161,7 +170,7 @@ impl Model {
             ),
             (
                 "write-confinement",
-                path(self.counterexample(root, &[project], sealed)),
+                path(self.counterexample(root, writable, sealed)),
             ),
             (
                 "host-processes-hidden",
@@ -249,11 +258,25 @@ fn allowed_dirs(home: &Path, allow: &[&str]) -> Result<Vec<PathBuf>, String> {
     }
 }
 
-/// Prints PROVED or REFUTED for each property. Returns the exit code.
-pub fn prove(command: &[&str], allow: &[&str]) -> Result<u8, String> {
+/// Wall findings for a command, with the project as the primary writable dir.
+/// `extra_writable` are further writable binds (a policy's other `cow_write` trees);
+/// `allow` are read-only trees given as strings, canonicalised here.
+pub fn wall_findings(
+    command: &[&str],
+    extra_writable: &[PathBuf],
+    allow: &[&str],
+) -> Result<Vec<Finding>, String> {
     let model = Model::parse(command)?;
     let (home, project) = places()?;
-    let mut results = model.findings(&home, &project, &allowed_dirs(&home, allow)?);
+    let allowed = allowed_dirs(&home, allow)?;
+    let mut writable: Vec<&Path> = vec![project.as_path()];
+    writable.extend(extra_writable.iter().map(PathBuf::as_path));
+    Ok(model.findings(&home, &project, &allowed, &writable))
+}
+
+/// Prints PROVED or REFUTED for each property. Returns the exit code.
+pub fn prove(command: &[&str], allow: &[&str]) -> Result<u8, String> {
+    let mut results = wall_findings(command, &[], allow)?;
     results.push((
         "caller-is-not-root",
         is_global_root().then(|| "the program would keep root's uid".to_string()),
@@ -382,16 +405,50 @@ pub fn run(program: &[&str], allow: &[&str], allow_root: bool) -> Result<u8, Str
     let parts: Vec<&str> = command.iter().map(String::as_str).collect();
     let model = Model::parse(&parts)?;
     if let Some((property, why)) = model
-        .findings(&home, &project, &allowed)
+        .findings(&home, &project, &allowed, &[project.as_path()])
         .into_iter()
         .find_map(|(p, w)| Some((p, w?)))
     {
         return Err(format!("refusing to launch, {property} is refuted: {why}"));
     }
-    let mut launcher = std::process::Command::new(parts[0]);
-    launcher.args(&parts[1..]).arg("--").args(program);
+    launch(&parts, program, Limits::default())
+}
+
+/// Per-process resource caps, enforced by `setrlimit` in the child before exec.
+#[derive(Default, Clone, Copy)]
+pub struct Limits {
+    pub cpu_seconds: Option<u64>,
+    pub memory_bytes: Option<u64>,
+}
+
+/// Seals the path-less channels, applies the limits, and runs the sandbox.
+/// The wall must already be proved by the caller.
+pub fn launch(command: &[&str], program: &[&str], limits: Limits) -> Result<u8, String> {
+    let mut launcher = std::process::Command::new(command[0]);
+    launcher.args(&command[1..]).arg("--").args(program);
     seal_fds()?;
     seal_keyring()?;
+    // SAFETY: setrlimit in the forked child before exec; it takes a pointer to a local
+    // rlimit and makes one syscall per limit. No allocation, no locks.
+    unsafe {
+        launcher.pre_exec(move || {
+            for (resource, value) in [
+                (libc::RLIMIT_CPU, limits.cpu_seconds),
+                (libc::RLIMIT_AS, limits.memory_bytes),
+            ] {
+                if let Some(v) = value {
+                    let rlim = libc::rlimit {
+                        rlim_cur: v,
+                        rlim_max: v,
+                    };
+                    if libc::setrlimit(resource, &rlim) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
     let status = launcher
         .status()
         .map_err(|e| format!("cannot start bwrap: {e}"))?;
@@ -462,7 +519,10 @@ mod tests {
         fs::write(project.join(".git/config"), "").unwrap();
         let command = confined(&project, &[]);
         let parts: Vec<&str> = command.iter().map(String::as_str).collect();
-        let findings = Model::parse(&parts).unwrap().findings(&home, &project, &[]);
+        let findings =
+            Model::parse(&parts)
+                .unwrap()
+                .findings(&home, &project, &[], &[project.as_path()]);
         assert!(findings.iter().all(|f| f.1.is_none()), "{findings:?}");
         fs::remove_dir_all(&root).unwrap();
     }
@@ -495,7 +555,12 @@ mod tests {
     fn kernel_settings_need_their_own_read_only_mount() {
         let sealed = |command: &[&str]| {
             let model = Model::parse(command).unwrap();
-            let all = model.findings(Path::new("/root"), Path::new("/srv"), &[]);
+            let all = model.findings(
+                Path::new("/root"),
+                Path::new("/srv"),
+                &[],
+                &[Path::new("/srv")],
+            );
             let found = all.iter().find(|f| f.0 == "kernel-settings-sealed");
             found.unwrap().1.is_none()
         };
